@@ -1,5 +1,6 @@
 generator client {
   provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
 }
 
 datasource db {
@@ -231,6 +232,10 @@ model SystemSettings {
   autoSellEnabled       Boolean  @default(true)
   sellPriceTnd          Float    @default(0.250) // TND / kWh
   minBatteryReservePct  Float    @default(30.0)  // Minimum reserve % before selling
+  forecastLatitude      Float    @default(34.74) // Open-Meteo forecast coordinates
+  forecastLongitude     Float    @default(10.76)
+  panelAreaM2           Float    @default(90.0)  // Installed PV array area used by Open-Meteo estimates
+  panelEfficiency       Float    @default(0.20)  // Module efficiency at STC
   exportThresholdKw     Float    @default(1.0)   // Minimum surplus kW to trigger export
   co2FactorKgPerKwh     Float    @default(0.580) // 0.58 kg CO2 per kWh grid in Tunisia
   simulationSpeed       Float    @default(1.0)

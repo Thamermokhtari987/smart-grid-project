@@ -4,8 +4,53 @@ const express_1 = require("express");
 const db_js_1 = require("../db.js");
 const engine_js_1 = require("../simulation/engine.js");
 const stegCalculator_js_1 = require("../financial/stegCalculator.js");
+const newsAgentService_js_1 = require("../services/newsAgentService.js");
 const router = (0, express_1.Router)();
 const engine = engine_js_1.SmartGridSimulationEngine.getInstance();
+/**
+ * Live simulator overrides. These are deliberately kept outside the simulation
+ * engine and Prisma settings so the core dispatch mathematics and operator
+ * configuration remain untouched.
+ */
+let weatherReserveOverride = null;
+let weatherCloudCoverPct = null;
+let weatherAverageRadiationWm2 = null;
+let weatherLowSolarHours = null;
+let weatherAlertReason = null;
+let weatherHeavyCloud = false;
+let weatherCheckedAt = null;
+let blackoutActive = false;
+let blackoutStartedAt = null;
+let zoneBoost = null;
+/** Zone 4 is shed at t0; Zone 3 follows after 8 seconds so staging is visible. */
+const BLACKOUT_STAGE2_DELAY_MS = 8000;
+function currentBlackoutStage() {
+    if (!blackoutActive || !blackoutStartedAt)
+        return 0;
+    const elapsed = Date.now() - new Date(blackoutStartedAt).getTime();
+    return elapsed >= BLACKOUT_STAGE2_DELAY_MS ? 2 : 1;
+}
+function shedZonesForStage(stage) {
+    if (stage === 2)
+        return [3, 4];
+    if (stage === 1)
+        return [4];
+    return [];
+}
+function activeZoneBoost() {
+    if (!zoneBoost)
+        return null;
+    if (zoneBoost.expiresAt <= Date.now()) {
+        zoneBoost = null;
+        return null;
+    }
+    return {
+        zoneNumber: zoneBoost.zoneNumber,
+        expiresAt: new Date(zoneBoost.expiresAt).toISOString(),
+        active: true,
+        remainingMinutes: Math.max(0, Math.ceil((zoneBoost.expiresAt - Date.now()) / 60000)),
+    };
+}
 // ==========================================
 // 1. OVERVIEW & SYSTEM STATUS
 // ==========================================
@@ -14,12 +59,33 @@ router.get('/system/status', async (req, res) => {
         const settings = await db_js_1.prisma.systemSettings.findUnique({ where: { id: 'default' } });
         const zones = await db_js_1.prisma.zone.findMany({ orderBy: { zoneNumber: 'asc' } });
         const batteries = await db_js_1.prisma.battery.findMany({ orderBy: { batteryNumber: 'asc' } });
-        // Run simulation tick to get live dynamic readings
+        const stage = currentBlackoutStage();
+        const shedZones = shedZonesForStage(stage);
+        const boost = activeZoneBoost();
+        const effectiveMinSocReservePct = weatherReserveOverride ?? settings?.minBatteryReservePct ?? 30;
+        // Live overrides only: the engine math and saved zone records stay untouched.
+        // Stage 1 sheds Zone 4 first; stage 2 then sheds Zone 3. Zone 1 is locked on.
+        const zoneOverrides = {};
+        if (blackoutActive) {
+            zoneOverrides.zone1Active = true;
+            zoneOverrides.zone2Active = true;
+            zoneOverrides.zone3Active = !shedZones.includes(3) || boost?.zoneNumber === 3;
+            zoneOverrides.zone4Active = !shedZones.includes(4);
+        }
+        if (boost) {
+            const boostedZone = zones.find((zone) => zone.zoneNumber === boost.zoneNumber);
+            const boostedKw = Number(boostedZone?.currentConsumption) || 0;
+            zoneOverrides[`zone${boost.zoneNumber}Kw`] = parseFloat((boostedKw * 1.25).toFixed(2));
+            // A boost temporarily restores a shed zone, including Zone 4 in stage 1.
+            if (blackoutActive)
+                zoneOverrides[`zone${boost.zoneNumber}Active`] = true;
+        }
         const tick = engine.executeTick({
             operatingMode: settings?.operatingMode || 'AUTOMATIC',
-            sellingEnabled: settings?.autoSellEnabled,
+            sellingEnabled: blackoutActive ? false : settings?.autoSellEnabled,
             sellPriceTnd: settings?.sellPriceTnd,
-            minBatteryReservePct: settings?.minBatteryReservePct,
+            minBatteryReservePct: effectiveMinSocReservePct,
+            ...(Object.keys(zoneOverrides).length ? { zoneOverrides } : {}),
         });
         // Compute aggregated KPIs
         const totalBatteryEnergy = batteries.reduce((sum, b) => sum + (b.capacity * b.soc / 100), 0);
@@ -30,7 +96,9 @@ router.get('/system/status', async (req, res) => {
             where: { type: 'EXPORT' },
             _sum: { energyKwh: true, totalAmountTnd: true }
         });
-        const activeZonesCount = zones.filter(z => z.isConnected).length;
+        const activeZonesCount = blackoutActive
+            ? zones.filter((zone) => !shedZones.includes(zone.zoneNumber) || boost?.zoneNumber === zone.zoneNumber).length
+            : zones.filter((zone) => zone.isConnected).length;
         res.json({
             status: 'ONLINE',
             mode: settings?.operatingMode || 'AUTOMATIC',
@@ -46,13 +114,147 @@ router.get('/system/status', async (req, res) => {
                 totalEnergySoldKwh: parseFloat((totalSoldAggregate._sum.energyKwh || 124.6).toFixed(2)),
                 totalRevenueSoldTnd: parseFloat((totalSoldAggregate._sum.totalAmountTnd || 31.15).toFixed(3)),
                 netPowerBalanceKw: tick.netPowerBalanceKw,
-                systemState: tick.systemState,
-                gridImportKw: tick.gridImportKw,
-                gridExportKw: tick.gridExportKw,
+                systemState: blackoutActive ? 'CRITICAL' : tick.systemState,
+                gridImportKw: blackoutActive ? 0 : tick.gridImportKw,
+                gridExportKw: blackoutActive ? 0 : tick.gridExportKw,
             },
-            simulationTick: tick,
+            simulationTick: blackoutActive
+                ? {
+                    ...tick,
+                    systemState: 'CRITICAL',
+                    gridImportKw: 0,
+                    gridExportKw: 0,
+                    financialRevenueTndPerHour: 0,
+                }
+                : tick,
             settings,
+            blackout: {
+                active: blackoutActive,
+                startedAt: blackoutStartedAt,
+                stage,
+                shedZones,
+                activeZonesCount,
+                zoneBoost: boost,
+                effectiveMinSocReservePct: parseFloat(effectiveMinSocReservePct.toFixed(1)),
+            },
+            weather: {
+                min_soc_reserve: weatherReserveOverride,
+                cloudCoverPct: weatherCloudCoverPct,
+                averageRadiationWm2: weatherAverageRadiationWm2,
+                lowSolarHours: weatherLowSolarHours,
+                alertReason: weatherAlertReason,
+                heavyCloud: weatherHeavyCloud,
+                checkedAt: weatherCheckedAt,
+            },
         });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+// Weather-driven reserve protection (does not persist over the operator's setting)
+router.put('/weather/reserve', async (req, res) => {
+    try {
+        const { min_soc_reserve, cloudCoverPct, averageRadiationWm2, lowSolarHours, heavyCloud, alertReason, } = req.body;
+        if (min_soc_reserve !== null && min_soc_reserve !== undefined) {
+            const reserve = Number(min_soc_reserve);
+            if (!Number.isFinite(reserve) || reserve < 0 || reserve > 100) {
+                return res.status(400).json({ error: 'min_soc_reserve must be between 0 and 100' });
+            }
+            weatherReserveOverride = parseFloat(reserve.toFixed(1));
+        }
+        else {
+            weatherReserveOverride = null;
+        }
+        weatherCloudCoverPct = cloudCoverPct === undefined || cloudCoverPct === null
+            ? null
+            : Number(cloudCoverPct);
+        weatherAverageRadiationWm2 = averageRadiationWm2 === undefined || averageRadiationWm2 === null
+            ? null
+            : Number(averageRadiationWm2);
+        weatherLowSolarHours = lowSolarHours === undefined || lowSolarHours === null
+            ? null
+            : Number(lowSolarHours);
+        weatherAlertReason = alertReason ? String(alertReason) : null;
+        weatherHeavyCloud = Boolean(heavyCloud);
+        weatherCheckedAt = weatherReserveOverride === null ? null : new Date().toISOString();
+        res.json({
+            min_soc_reserve: weatherReserveOverride,
+            cloudCoverPct: weatherCloudCoverPct,
+            averageRadiationWm2: weatherAverageRadiationWm2,
+            lowSolarHours: weatherLowSolarHours,
+            alertReason: weatherAlertReason,
+            heavyCloud: weatherHeavyCloud,
+            checkedAt: weatherCheckedAt,
+        });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+// One alert per calendar day in the top-bar notification bell.
+router.post('/alerts/weather-reserve', async (req, res) => {
+    try {
+        const { title, description, severity, entityId } = req.body || {};
+        const dayKey = new Date().toISOString().slice(0, 10);
+        const dedupeId = String(entityId || `weather-reserve-${dayKey}`);
+        const existing = await db_js_1.prisma.notification.findFirst({ where: { entityId: dedupeId } });
+        if (existing)
+            return res.json(existing);
+        const created = await db_js_1.prisma.notification.create({
+            data: {
+                severity: ['CRITICAL', 'WARNING', 'INFORMATION'].includes(severity) ? severity : 'WARNING',
+                title: String(title || 'Weather reserve alert'),
+                description: String(description || ''),
+                entityType: 'WEATHER',
+                entityId: dedupeId,
+                isRead: false,
+            },
+        });
+        res.status(201).json(created);
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+// Blackout / island-mode simulator state
+router.put('/blackout', async (req, res) => {
+    try {
+        blackoutActive = Boolean(req.body?.active);
+        blackoutStartedAt = blackoutActive ? new Date().toISOString() : null;
+        if (!blackoutActive)
+            zoneBoost = null;
+        const stage = currentBlackoutStage();
+        res.json({
+            active: blackoutActive,
+            startedAt: blackoutStartedAt,
+            stage,
+            shedZones: shedZonesForStage(stage),
+        });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+// Temporary 1h boost for any zone. Only live engine inputs are changed.
+router.put('/zone/boost', async (req, res) => {
+    try {
+        const zoneNumber = Number(req.body?.zoneNumber);
+        if (![1, 2, 3, 4].includes(zoneNumber)) {
+            return res.status(400).json({ error: 'zoneNumber must be 1, 2, 3 or 4' });
+        }
+        const durationMinutes = Math.min(180, Math.max(1, Number(req.body?.durationMinutes) || 60));
+        zoneBoost = { zoneNumber: zoneNumber, expiresAt: Date.now() + durationMinutes * 60 * 1000 };
+        res.json({ zoneBoost: activeZoneBoost() });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+router.delete('/zone/boost', async (_req, res) => {
+    try {
+        zoneBoost = null;
+        res.json({ zoneBoost: null });
     }
     catch (error) {
         res.status(500).json({ error: error.message });
@@ -935,6 +1137,20 @@ router.put('/settings', async (req, res) => {
             data: req.body,
         });
         res.json(updated);
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+// ==========================================
+// 14. AI CLEAN-ENERGY NEWS AGENT
+// ==========================================
+router.get('/news-agent', async (req, res) => {
+    try {
+        const language = String(req.query.language || 'fr');
+        const force = String(req.query.refresh || '') === 'true';
+        const brief = await (0, newsAgentService_js_1.getNewsBrief)(language, force);
+        res.json(brief);
     }
     catch (error) {
         res.status(500).json({ error: error.message });

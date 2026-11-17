@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Sun,
   Zap,
@@ -7,6 +7,9 @@ import {
   Coins,
   RefreshCw,
   Sparkles,
+  Cloud,
+  Clock,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -24,30 +27,56 @@ import {
 } from 'recharts';
 import { useSystem } from '../context/SystemContext';
 import { useLanguage } from '../context/LanguageContext';
+import { localizedEntityName } from '../i18n/localize';
 import { api } from '../services/api';
+import { formatCountdown, formatHoursMinutes } from '../services/survivalService';
 import { StatCard } from '../components/ui/StatCard';
+import { SurvivalHorizonWidget } from '../components/ui/SurvivalHorizonWidget';
 import { EnergyFlowDiagram } from '../components/energy-flow/EnergyFlowDiagram';
-import { Zone, Battery } from '../types';
+import { Zone } from '../types';
+
+const TOOLTIP_STYLE = {
+  backgroundColor: '#0F172A',
+  borderColor: '#334155',
+  borderRadius: '12px',
+  color: '#fff',
+};
+
+/** Deterministic clear-sky curve used only when historical telemetry is empty. */
+function clearSkySolarKw(hour: number): number {
+  if (hour < 6 || hour > 18.5) return 0;
+  return Number((16.5 * Math.sin(((hour - 6) / 12.5) * Math.PI)).toFixed(2));
+}
 
 export const OverviewPage: React.FC = () => {
-  const { kpis, refreshSystem } = useSystem();
-  const { t } = useLanguage();
+  const {
+    kpis,
+    refreshSystem,
+    zones: contextZones,
+    batteries,
+    forecast,
+    survival,
+    weather,
+    effectiveMinSocReservePct,
+    isBlackout,
+    shedZones,
+    zoneBoost,
+  } = useSystem();
+  const { t, language } = useLanguage();
 
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [batteries, setBatteries] = useState<Battery[]>([]);
   const [historyData, setHistoryData] = useState<any[]>([]);
   const [dateRange, setDateRange] = useState<string>('7d');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [now, setNow] = useState<Date>(new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const fetchData = async () => {
     try {
-      const [zRes, bRes, histRes] = await Promise.all([
-        api.getZones(),
-        api.getBatteries(),
-        api.getHistoricalAnalytics({ dateRange }),
-      ]);
-      setZones(zRes);
-      setBatteries(bRes);
+      const histRes = await api.getHistoricalAnalytics({ dateRange });
       setHistoryData(histRes.data || []);
     } catch (err) {
       console.error(err);
@@ -64,38 +93,112 @@ export const OverviewPage: React.FC = () => {
     setTimeout(() => setIsRefreshing(false), 500);
   };
 
+  // Island mode only changes the UI/API view of zones; seeded operator data stays intact.
+  // Shedding is staged: Zone 4 first, Zone 3 second. A temporary boost may
+  // restore Zone 3 for one hour.
+  const zones: Zone[] = contextZones.map((zone) => {
+    const shed = shedZones.includes(zone.zoneNumber) && zoneBoost?.zoneNumber !== zone.zoneNumber;
+    if (!shed) {
+      return zoneBoost?.zoneNumber === zone.zoneNumber
+        ? { ...zone, currentConsumption: Number((zone.currentConsumption * 1.25).toFixed(2)) }
+        : zone;
+    }
+    return { ...zone, currentConsumption: 0, isConnected: false, reductionPercent: 100 };
+  });
+
   const zonePieData = zones.map((z) => ({
-    name: z.name,
+    name: localizedEntityName(z.name, t),
     value: z.currentConsumption,
     color: z.color,
   }));
 
-  const stateColor =
-    kpis?.systemState === 'SURPLUS'
+  const fallbackHistory = useMemo(() => {
+    const startHour = new Date().getHours();
+    return Array.from({ length: 24 }, (_, index) => {
+      const hour = (startHour - 23 + index + 24) % 24;
+      const predicted = clearSkySolarKw(hour);
+      const actual = Number((predicted * 0.88).toFixed(2));
+      const consumption = Number((14 + 2.5 * Math.sin(((hour - 6) / 12) * Math.PI) + (hour >= 18 ? 1.5 : 0)).toFixed(2));
+      return {
+        formattedTime: `${String(hour).padStart(2, '0')}:00`,
+        solarProduction: actual,
+        clearSkySolar: predicted,
+        consumption,
+        batteryPower: Number(((actual - consumption) * 0.6).toFixed(2)),
+        netBalance: Number((actual - consumption).toFixed(2)),
+      };
+    });
+  }, [historyData, forecast]);
+
+  const chartRows = historyData.slice(-24).length ? historyData.slice(-24) : fallbackHistory;
+  const chartData = chartRows.map((row, index) => ({
+    ...row,
+    predictedSolar: forecast[index]?.predictedSolarKw ?? row.clearSkySolar ?? null,
+  }));
+
+  const stateColor = isBlackout
+    ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+    : kpis?.systemState === 'SURPLUS'
       ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
       : kpis?.systemState === 'DEFICIT'
       ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
       : 'bg-blue-500/20 text-blue-400 border-blue-500/40';
 
+  const locale = language === 'fr' ? 'fr-FR' : 'en-US';
+  const formatClock = (date: Date | null) => date
+    ? date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+    : '--:--';
+
+  const emergencyDeadline = survival?.zone2ShedAt ?? null;
+  const emergencySeconds = emergencyDeadline
+    ? Math.max(0, (emergencyDeadline.getTime() - now.getTime()) / 1000)
+    : 0;
+
+  const survivalSummary = isBlackout
+    ? t('survival_summary_blackout', {
+        countdown: formatCountdown(emergencySeconds),
+        time: formatClock(emergencyDeadline),
+      })
+    : t('survival_summary', {
+        hours: survival ? formatHoursMinutes(survival.criticalHours) : '--',
+        time: formatClock(survival?.zone3ShedAt ?? null),
+      });
+
   return (
     <div className="space-y-8 pb-12">
       {/* Top Banner / Hero Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 rounded-3xl bg-gradient-to-r from-slate-900 via-[#101B2D] to-slate-900 border border-slate-800 text-white shadow-xl">
-        <div>
-          <div className="flex items-center gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight">
               {t('nav_overview')}
             </h1>
             <span className={`px-3 py-1 rounded-full text-xs font-bold border uppercase tracking-wider ${stateColor}`}>
-              ● {kpis?.systemState ? t(kpis.systemState.toLowerCase()) : t('balanced')}
+              ● {isBlackout ? t('blackout_active') : kpis?.systemState ? t(kpis.systemState.toLowerCase()) : t('balanced')}
             </span>
           </div>
           <p className="text-slate-400 text-xs sm:text-sm mt-1">
             {t('overview_subtitle')}
           </p>
+          <div className="flex flex-wrap items-center gap-2 mt-3 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-slate-300">
+              <Cloud className="w-3.5 h-3.5 text-sky-400" />
+              {t('weather_cloud_cover')}: {weather?.cloudCoverPct ?? '--'}%
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-slate-300">
+              <BatteryCharging className="w-3.5 h-3.5 text-purple-400" />
+              {t('weather_dynamic_reserve')}: {effectiveMinSocReservePct}%
+            </span>
+            {weather?.heavyCloud && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold">
+                <ShieldAlert className="w-3.5 h-3.5" />
+                {t('weather_cloud_alert')}
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 shrink-0">
           {/* Date range selector */}
           <div className="flex items-center bg-slate-800/80 p-1 rounded-xl border border-slate-700 text-xs">
             {[
@@ -128,9 +231,8 @@ export const OverviewPage: React.FC = () => {
         </div>
       </div>
 
-      {/* KPI Cards Grid (6 cards required by prompt) */}
+      {/* KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
-        {/* 1. Solar Production */}
         <StatCard
           title={t('kpi_solar_production')}
           value={kpis?.solarProductionKw ?? 14.8}
@@ -143,7 +245,6 @@ export const OverviewPage: React.FC = () => {
           glowColor="solar"
         />
 
-        {/* 2. Total Consumption */}
         <StatCard
           title={t('kpi_total_consumption')}
           value={kpis?.totalConsumptionKw ?? 16.0}
@@ -155,7 +256,6 @@ export const OverviewPage: React.FC = () => {
           iconColor="text-rose-500"
         />
 
-        {/* 3. Available Battery Energy */}
         <StatCard
           title={t('kpi_battery_energy')}
           value={kpis?.availableBatteryEnergyKwh ?? 32.5}
@@ -168,7 +268,6 @@ export const OverviewPage: React.FC = () => {
           glowColor="battery"
         />
 
-        {/* 4. Average Battery Charge */}
         <StatCard
           title={t('kpi_avg_battery_soc')}
           value={kpis?.avgBatteryChargePct ?? 70.0}
@@ -181,20 +280,18 @@ export const OverviewPage: React.FC = () => {
           glowColor="battery"
         />
 
-        {/* 5. Active Zones */}
         <StatCard
           title={t('kpi_active_zones')}
           value={`${kpis?.activeZonesCount ?? 4} / 4`}
           unit="Zones"
           trend="neutral"
-          trendValue={t('comparison_online')}
-          comparison={`Z1 - Z4 ${t('comparison_connected')}`}
+          trendValue={isBlackout ? t('blackout_active') : t('comparison_online')}
+          comparison={isBlackout ? t('blackout_zone_filter') : `Z1 - Z4 ${t('comparison_connected')}`}
           icon={Layers}
           iconColor="text-blue-500"
           glowColor="blue"
         />
 
-        {/* 6. Total Energy Sold */}
         <StatCard
           title={t('kpi_total_sold')}
           value={kpis?.totalEnergySoldKwh ?? 124.6}
@@ -208,32 +305,42 @@ export const OverviewPage: React.FC = () => {
         />
       </div>
 
+      {/* Survival Horizon Autonomy Widget (shared with /zones) */}
+      <SurvivalHorizonWidget />
+
       {/* Energy Flow Visualization Section */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-amber-500" />
-            {t('flow_title')}
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
+            <Sparkles className="w-5 h-5 text-amber-500 flex-shrink-0" />
+            <span className="truncate">{t('flow_title')}</span>
           </h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            {t('flow_auto_balance_active')}
+          <span className={`text-xs text-right flex-shrink-0 ${isBlackout ? 'text-rose-500 font-semibold' : 'text-slate-500 dark:text-slate-400'}`}>
+            {isBlackout ? t('blackout_zone_filter') : t('flow_auto_balance_active')}
           </span>
         </div>
-        <EnergyFlowDiagram kpis={kpis} zones={zones} batteries={batteries} />
+        <EnergyFlowDiagram
+          kpis={kpis}
+          zones={zones}
+          batteries={batteries}
+          isBlackout={isBlackout}
+          shedZones={shedZones}
+          boostedZone={zoneBoost?.active ? zoneBoost.zoneNumber : null}
+        />
       </section>
 
       {/* Overview Charts Section */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Chart 1: Solar Production vs Electricity Consumption */}
-        <div className="p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
+        <div className="flex flex-col min-w-0 overflow-hidden p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div className="min-w-0">
               <h3 className="font-bold text-slate-900 dark:text-white text-base">
                 {t('chart_solar_vs_load')}
               </h3>
               <p className="text-xs text-slate-400">{t('chart_solar_vs_load_desc')}</p>
             </div>
-            <div className="flex items-center gap-4 text-xs font-medium">
+            <div className="flex flex-wrap items-center gap-3 text-xs font-medium">
               <span className="flex items-center gap-1.5 text-amber-500">
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
                 {t('series_solar')}
@@ -242,12 +349,16 @@ export const OverviewPage: React.FC = () => {
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
                 {t('series_load')}
               </span>
+              <span className="flex items-center gap-1.5 text-sky-400">
+                <span className="w-2.5 h-2.5 rounded-full border-2 border-sky-400" />
+                {t('series_predicted_solar')}
+              </span>
             </div>
           </div>
 
-          <div className="h-72 w-full">
+          <div className="relative h-80 min-h-[320px] w-full min-w-0 rounded-xl bg-white dark:bg-[#101B2D]">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={historyData.slice(-24)}>
+              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="solarColor" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#F59E0B" stopOpacity={0.4} />
@@ -261,14 +372,7 @@ export const OverviewPage: React.FC = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.3} />
                 <XAxis dataKey="formattedTime" stroke="#94A3B8" fontSize={11} />
                 <YAxis stroke="#94A3B8" fontSize={11} unit=" kW" />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    color: '#fff',
-                  }}
-                />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
                 <Area
                   type="monotone"
                   dataKey="solarProduction"
@@ -277,6 +381,16 @@ export const OverviewPage: React.FC = () => {
                   fillOpacity={1}
                   fill="url(#solarColor)"
                   name={t('series_solar')}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="predictedSolar"
+                  stroke="#38BDF8"
+                  strokeWidth={2.5}
+                  strokeDasharray="6 4"
+                  fill="none"
+                  connectNulls
+                  name={t('series_predicted_solar')}
                 />
                 <Area
                   type="monotone"
@@ -289,26 +403,31 @@ export const OverviewPage: React.FC = () => {
                 />
               </AreaChart>
             </ResponsiveContainer>
+            {chartData.length === 0 && (
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-400">
+                {t('chart_no_data')}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Chart 2: Battery Charge & Storage History */}
-        <div className="p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
+        <div className="flex flex-col min-w-0 overflow-hidden p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between mb-4 gap-3">
+            <div className="min-w-0">
               <h3 className="font-bold text-slate-900 dark:text-white text-base">
                 {t('chart_battery_charge_history')}
               </h3>
               <p className="text-xs text-slate-400">{t('chart_battery_charge_desc')}</p>
             </div>
-            <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-purple-500/10 text-purple-400 border border-purple-500/30">
+            <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-purple-500/10 text-purple-400 border border-purple-500/30 shrink-0">
               {t('badge_3_banks')}
             </span>
           </div>
 
-          <div className="h-72 w-full">
+          <div className="relative h-80 min-h-[320px] w-full min-w-0 rounded-xl bg-white dark:bg-[#101B2D]">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={historyData.slice(-24)}>
+              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="batteryFlowGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#8B5CF6" stopOpacity={0.4} />
@@ -318,14 +437,7 @@ export const OverviewPage: React.FC = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.3} />
                 <XAxis dataKey="formattedTime" stroke="#94A3B8" fontSize={11} />
                 <YAxis stroke="#94A3B8" fontSize={11} unit=" kW" />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    color: '#fff',
-                  }}
-                />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
                 <Area
                   type="monotone"
                   dataKey="batteryPower"
@@ -336,58 +448,56 @@ export const OverviewPage: React.FC = () => {
                 />
               </AreaChart>
             </ResponsiveContainer>
+            {chartData.length === 0 && (
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-400">
+                {t('chart_no_data')}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Chart 3: Energy Distribution by Zone */}
-        <div className="p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="font-bold text-slate-900 dark:text-white text-base">
-                {t('chart_zone_breakdown')}
-              </h3>
-              <p className="text-xs text-slate-400">{t('chart_zone_breakdown_desc')}</p>
-            </div>
+        <div className="flex flex-col min-w-0 overflow-hidden p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="mb-4">
+            <h3 className="font-bold text-slate-900 dark:text-white text-base">
+              {t('chart_zone_breakdown')}
+            </h3>
+            <p className="text-xs text-slate-400">{t('chart_zone_breakdown_desc')}</p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 items-center gap-4 h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={zonePieData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={55}
-                  outerRadius={85}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {zonePieData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    color: '#fff',
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
+          <div className="grid grid-cols-1 sm:grid-cols-2 items-stretch gap-4 h-80 min-h-[320px] min-w-0">
+            <div className="h-80 min-h-[320px] w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={zonePieData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={55}
+                    outerRadius={85}
+                    paddingAngle={5}
+                    dataKey="value"
+                  >
+                    {zonePieData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip contentStyle={TOOLTIP_STYLE} />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2.5 self-center min-w-0">
               {zones.map((z) => (
-                <div key={z.id} className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-md" style={{ backgroundColor: z.color }} />
-                    <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[120px]">
-                      {z.name}
+                <div key={z.id} className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-3 h-3 rounded-md flex-shrink-0" style={{ backgroundColor: z.color }} />
+                    <span className="font-medium text-slate-700 dark:text-slate-300 truncate">
+                      {localizedEntityName(z.name, t)}
                     </span>
                   </div>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {z.currentConsumption} kW (P{z.priorityLevel})
+                  <span className="font-bold text-slate-900 dark:text-white shrink-0">
+                    {isBlackout && z.zoneNumber > 2 ? t('status_shed') : `${z.currentConsumption} kW (P${z.priorityLevel})`}
                   </span>
                 </div>
               ))}
@@ -396,30 +506,21 @@ export const OverviewPage: React.FC = () => {
         </div>
 
         {/* Chart 4: Daily Energy Balance */}
-        <div className="p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="font-bold text-slate-900 dark:text-white text-base">
-                {t('chart_net_power_balance')}
-              </h3>
-              <p className="text-xs text-slate-400">{t('chart_net_power_desc')}</p>
-            </div>
+        <div className="flex flex-col min-w-0 overflow-hidden p-6 rounded-2xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="mb-4">
+            <h3 className="font-bold text-slate-900 dark:text-white text-base">
+              {t('chart_net_power_balance')}
+            </h3>
+            <p className="text-xs text-slate-400">{t('chart_net_power_desc')}</p>
           </div>
 
-          <div className="h-72 w-full">
+          <div className="relative h-80 min-h-[320px] w-full min-w-0 rounded-xl bg-white dark:bg-[#101B2D]">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={historyData.slice(-16)}>
+              <BarChart data={chartData.slice(-16)} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.3} />
                 <XAxis dataKey="formattedTime" stroke="#94A3B8" fontSize={11} />
                 <YAxis stroke="#94A3B8" fontSize={11} unit=" kW" />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    color: '#fff',
-                  }}
-                />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
                 <Bar
                   dataKey="netBalance"
                   fill="#2563EB"
@@ -428,6 +529,11 @@ export const OverviewPage: React.FC = () => {
                 />
               </BarChart>
             </ResponsiveContainer>
+            {chartData.length === 0 && (
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-400">
+                {t('chart_no_data')}
+              </div>
+            )}
           </div>
         </div>
       </div>

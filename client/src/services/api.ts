@@ -8,6 +8,10 @@ import {
   SimulationScenario,
   StegBillResult,
   SystemSettings,
+  NewsAgentResponse,
+  WeatherStatus,
+  ZoneBoost,
+  ZoneNumber,
 } from '../types';
 
 const API_BASE = '/api';
@@ -24,6 +28,16 @@ export const api = {
       kpis: SystemKPIs;
       simulationTick: any;
       settings: SystemSettings;
+      blackout: {
+        active: boolean;
+        startedAt: string | null;
+        stage: 0 | 1 | 2;
+        shedZones: number[];
+        activeZonesCount?: number;
+        zoneBoost?: ZoneBoost | null;
+        effectiveMinSocReservePct: number;
+      };
+      weather: WeatherStatus;
     }>;
   },
 
@@ -293,5 +307,77 @@ export const api = {
     });
     if (!res.ok) throw new Error('Failed to update settings');
     return res.json() as Promise<SystemSettings>;
+  },
+
+  // Weather-driven battery reserve
+  setWeatherReserve: async (payload: {
+    min_soc_reserve: number | null;
+    cloudCoverPct?: number;
+    averageRadiationWm2?: number;
+    lowSolarHours?: number;
+    heavyCloud?: boolean;
+    alertReason?: string | null;
+  }) => {
+    const res = await fetch(`${API_BASE}/weather/reserve`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error('Failed to update weather reserve');
+    return res.json() as Promise<WeatherStatus>;
+  },
+
+  // Deduped weather alert for the top-bar notification bell
+  createWeatherAlert: async (payload: {
+    title: string;
+    description: string;
+    severity?: 'WARNING' | 'CRITICAL';
+    entityId?: string;
+  }) => {
+    const res = await fetch(`${API_BASE}/alerts/weather-reserve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error('Failed to create weather alert');
+    return res.json() as Promise<NotificationItem>;
+  },
+
+  // Blackout / island-mode simulator
+  setBlackoutState: async (active: boolean) => {
+    const res = await fetch(`${API_BASE}/blackout`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active }),
+    });
+    if (!res.ok) throw new Error('Failed to update blackout simulation');
+    return res.json();
+  },
+
+  // Temporary 1-hour boost for any zone (1-4)
+  setZoneBoost: async (zoneNumber: ZoneNumber, durationMinutes = 60) => {
+    const res = await fetch(`${API_BASE}/zone/boost`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ zoneNumber, durationMinutes }),
+    });
+    if (!res.ok) throw new Error('Failed to enable temporary zone boost');
+    return res.json() as Promise<{ zoneBoost: ZoneBoost | null }>;
+  },
+
+  clearZoneBoost: async () => {
+    const res = await fetch(`${API_BASE}/zone/boost`, { method: 'DELETE' });
+    if (!res.ok) throw new Error('Failed to clear temporary zone boost');
+    return res.json() as Promise<{ zoneBoost: null }>;
+  },
+
+  // AI clean-energy news agent. refresh=true forces a live RSS + Groq refresh
+  // even when the 24-hour server cache is still fresh.
+  getNewsAgent: async (language: 'fr' | 'en' = 'fr', refresh = false) => {
+    const query = new URLSearchParams({ language });
+    if (refresh) query.append('refresh', 'true');
+    const res = await fetch(`${API_BASE}/news-agent?${query.toString()}`);
+    if (!res.ok) throw new Error('Failed to fetch AI news brief');
+    return res.json() as Promise<NewsAgentResponse>;
   },
 };

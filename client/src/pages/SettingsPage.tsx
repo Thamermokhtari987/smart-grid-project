@@ -2,20 +2,20 @@ import React, { useState, useEffect } from 'react';
 import {
   Settings,
   Save,
-  RotateCcw,
-  ShieldCheck,
   Globe,
   Zap,
   Battery,
-  Layers,
-  Receipt,
   FlaskConical,
   CheckCircle2,
+  Sun,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { SystemSettings } from '../types';
+import { useLanguage } from '../context/LanguageContext';
+import { LanguageSelector } from '../components/ui/LanguageSelector';
 
 export const SettingsPage: React.FC = () => {
+  const { t, language } = useLanguage();
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -23,7 +23,6 @@ export const SettingsPage: React.FC = () => {
   // Form states
   const [platformName, setPlatformName] = useState('');
   const [currency, setCurrency] = useState('TND');
-  const [language, setLanguage] = useState('English');
   const [timezone, setTimezone] = useState('Africa/Tunis');
   const [operatingMode, setOperatingMode] = useState<'AUTOMATIC' | 'MANUAL' | 'ECO'>('AUTOMATIC');
   const [defaultSolarCapacity, setDefaultSolarCapacity] = useState(18.0);
@@ -32,6 +31,10 @@ export const SettingsPage: React.FC = () => {
   const [exportThresholdKw, setExportThresholdKw] = useState(1.0);
   const [co2Factor, setCo2Factor] = useState(0.580);
   const [simulationSpeed, setSimulationSpeed] = useState(1.0);
+  const [forecastLatitude, setForecastLatitude] = useState(34.74);
+  const [forecastLongitude, setForecastLongitude] = useState(10.76);
+  const [panelAreaM2, setPanelAreaM2] = useState(90);
+  const [panelEfficiency, setPanelEfficiency] = useState(0.2);
 
   const fetchSettings = async () => {
     try {
@@ -39,7 +42,6 @@ export const SettingsPage: React.FC = () => {
       setSettings(res);
       setPlatformName(res.platformName);
       setCurrency(res.currency);
-      setLanguage(res.language);
       setTimezone(res.timezone);
       setOperatingMode(res.operatingMode);
       setDefaultSolarCapacity(res.defaultSolarCapacity);
@@ -48,6 +50,10 @@ export const SettingsPage: React.FC = () => {
       setExportThresholdKw(res.exportThresholdKw);
       setCo2Factor(res.co2FactorKgPerKwh);
       setSimulationSpeed(res.simulationSpeed);
+      setForecastLatitude(res.forecastLatitude ?? 34.74);
+      setForecastLongitude(res.forecastLongitude ?? 10.76);
+      setPanelAreaM2(res.panelAreaM2 ?? 90);
+      setPanelEfficiency(res.panelEfficiency ?? 0.2);
     } catch (err) {
       console.error(err);
     } finally {
@@ -74,6 +80,10 @@ export const SettingsPage: React.FC = () => {
         exportThresholdKw: Number(exportThresholdKw),
         co2FactorKgPerKwh: Number(co2Factor),
         simulationSpeed: Number(simulationSpeed),
+        forecastLatitude: Number(forecastLatitude),
+        forecastLongitude: Number(forecastLongitude),
+        panelAreaM2: Number(panelAreaM2),
+        panelEfficiency: Number(panelEfficiency),
       });
       setSettings(updated);
       setSavedSuccess(true);
@@ -90,17 +100,17 @@ export const SettingsPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2.5">
             <Settings className="w-6 h-6 text-blue-600 dark:text-cyan-400" />
-            Global Platform Configuration
+            {t('settings_title')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Tunisian STEG tariff parameters, microgrid operating thresholds, and simulation parameters
+            {t('settings_subtitle')}
           </p>
         </div>
 
         {savedSuccess && (
           <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-xs font-bold animate-pulse">
             <CheckCircle2 className="w-4 h-4" />
-            Settings Saved Successfully
+            {t('settings_saved_success')}
           </div>
         )}
       </div>
@@ -110,15 +120,13 @@ export const SettingsPage: React.FC = () => {
         <div className="p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
             <Globe className="w-4 h-4 text-blue-500" />
-            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-              1. General &amp; Localization Configuration
-            </h3>
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white">{t('set_general_title')}</h3>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Platform Name
+                {t('set_platform_name')}
               </label>
               <input
                 type="text"
@@ -130,7 +138,7 @@ export const SettingsPage: React.FC = () => {
 
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Operational Currency
+                {t('set_currency')}
               </label>
               <input
                 type="text"
@@ -140,23 +148,16 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
 
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Interface Language
+            <div className="sm:col-span-2 lg:col-span-2">
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-2">
+                {t('set_interface_language')}
               </label>
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-medium text-slate-900 dark:text-white"
-              >
-                <option value="English">English</option>
-                <option value="Français">Français (STEG)</option>
-              </select>
+              <LanguageSelector variant="settings" />
             </div>
 
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Local Timezone
+                {t('set_timezone')}
               </label>
               <input
                 type="text"
@@ -172,15 +173,13 @@ export const SettingsPage: React.FC = () => {
         <div className="p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
             <Zap className="w-4 h-4 text-amber-500" />
-            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-              2. Energy Generation &amp; Distribution Thresholds
-            </h3>
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white">{t('set_energy_title')}</h3>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Nominal Solar Peak Array (kWp)
+                {t('set_solar_capacity')}
               </label>
               <input
                 type="number"
@@ -193,22 +192,22 @@ export const SettingsPage: React.FC = () => {
 
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Default Operating Dispatch Mode
+                {t('set_operating_mode')}
               </label>
               <select
                 value={operatingMode}
                 onChange={(e) => setOperatingMode(e.target.value as any)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-medium text-slate-900 dark:text-white"
               >
-                <option value="AUTOMATIC">AUTOMATIC (Dynamic Shedding)</option>
-                <option value="ECO">ECO (Pre-Reduction First)</option>
-                <option value="MANUAL">MANUAL (Operator Override)</option>
+                <option value="AUTOMATIC">{t('mode_automatic_option')}</option>
+                <option value="ECO">{t('mode_eco_option')}</option>
+                <option value="MANUAL">{t('mode_manual_option')}</option>
               </select>
             </div>
 
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Tunisia CO₂ Grid Factor (kg CO₂ / kWh)
+                {t('set_co2_factor')}
               </label>
               <input
                 type="number"
@@ -221,19 +220,81 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Section 3: Battery & Trading Settings */}
+        {/* Section 3: Open-Meteo Forecast Settings */}
+        <div className="p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <Sun className="w-4 h-4 text-sky-500" />
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white">{t('set_forecast_title')}</h3>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {t('set_forecast_lat')}
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                value={forecastLatitude}
+                onChange={(e) => setForecastLatitude(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-medium text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {t('set_forecast_lon')}
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                value={forecastLongitude}
+                onChange={(e) => setForecastLongitude(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-medium text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {t('set_panel_area')}
+              </label>
+              <input
+                type="number"
+                step="1"
+                value={panelAreaM2}
+                onChange={(e) => setPanelAreaM2(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-medium text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                {t('set_panel_efficiency')}
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.05"
+                max="0.6"
+                value={panelEfficiency}
+                onChange={(e) => setPanelEfficiency(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-medium text-slate-900 dark:text-white"
+              />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-4 p-3 rounded-xl bg-sky-500/5 border border-sky-500/20 text-sky-600 dark:text-sky-300">
+              {t('set_forecast_note')}
+            </div>
+          </div>
+        </div>
+
+        {/* Section 4: Battery & Trading Settings */}
         <div className="p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
             <Battery className="w-4 h-4 text-purple-500" />
-            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-              3. Battery Storage &amp; Market Feed-In Policies
-            </h3>
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white">{t('set_battery_title')}</h3>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Min Battery Reserve Before Selling (%)
+                {t('set_reserve_pct')}
               </label>
               <input
                 type="number"
@@ -247,7 +308,7 @@ export const SettingsPage: React.FC = () => {
 
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Feed-In Selling Price (TND / kWh)
+                {t('set_sell_price')}
               </label>
               <input
                 type="number"
@@ -260,7 +321,7 @@ export const SettingsPage: React.FC = () => {
 
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Min Export Trigger Threshold (kW)
+                {t('set_export_threshold')}
               </label>
               <input
                 type="number"
@@ -273,19 +334,17 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Section 4: Simulation Engine Settings */}
+        {/* Section 5: Simulation Engine Settings */}
         <div className="p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
             <FlaskConical className="w-4 h-4 text-cyan-400" />
-            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-              4. Simulation Laboratory Parameters
-            </h3>
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white">{t('set_sim_title')}</h3>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Simulation Clock Multiplier (Speed): {simulationSpeed}x
+                {t('set_sim_speed')}: {simulationSpeed}x
               </label>
               <input
                 type="range"
@@ -299,7 +358,7 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400">
-              Random variation engine: Reproducible pseudo-random solar radiation perturbations seeded.
+              {t('set_random_note')}
             </div>
           </div>
         </div>
@@ -311,10 +370,13 @@ export const SettingsPage: React.FC = () => {
             className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition-all"
           >
             <Save className="w-4 h-4" />
-            Save All Configurations
+            {t('btn_save_settings')}
           </button>
         </div>
       </form>
+
+      {loading && <p className="sr-only">{t('loading_data')}</p>}
+      {settings && <span className="sr-only">{settings.id}</span>}
     </div>
   );
 };

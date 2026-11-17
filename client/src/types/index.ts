@@ -155,8 +155,79 @@ export interface SystemSettings {
   autoSellEnabled: boolean;
   sellPriceTnd: number;
   minBatteryReservePct: number;
+  forecastLatitude: number;
+  forecastLongitude: number;
+  panelAreaM2: number;
+  panelEfficiency: number;
   exportThresholdKw: number;
   co2FactorKgPerKwh: number;
   simulationSpeed: number;
   defaultSolarCapacity: number;
+}
+
+export interface SolarForecastHour {
+  offsetHours: number;
+  hourLabel: string;
+  time: string;
+  shortwaveRadiationWm2: number;
+  temperatureC: number;
+  cloudCoverPct: number;
+  cellTemperatureC: number;
+  temperatureDerate: number;
+  predictedSolarW: number;
+  predictedSolarKw: number;
+}
+
+export interface WeatherStatus {
+  min_soc_reserve: number | null;
+  cloudCoverPct: number | null;
+  averageRadiationWm2?: number | null;
+  lowSolarHours?: number | null;
+  heavyCloud: boolean;
+  alertReason?: string | null;
+  checkedAt: string | null;
+}
+
+export type ZoneNumber = 1 | 2 | 3 | 4;
+
+export interface SurvivalEstimate {
+  usableEnergyKwh: number;
+  totalCapacityKwh: number;
+  criticalLoadKw: number;
+  allPriorityLoadKw: number;
+  criticalHours: number;
+  criticalDeadline: Date | null;
+  zone3ShedHours: number;
+  zone3ShedAt: Date | null;
+  zone2ShedHours: number;
+  zone2ShedAt: Date | null;
+  zone1OnlyHours: number;
+  zone1OnlyDeadline: Date | null;
+  boostedZone?: ZoneNumber | null;
+  boostExtraLoadKw?: number;
+}
+
+export interface ZoneBoost {
+  zoneNumber: ZoneNumber;
+  expiresAt: string;
+  active: boolean;
+  remainingMinutes: number;
+}
+
+export interface NewsArticle {
+  id: string;
+  title: string;
+  summary_bullets: string[];
+  prosumer_tip: string;
+  topic: 'solar' | 'storage' | 'grid';
+  source_name: string;
+  source_url: string;
+  publishedAt: string | null;
+}
+
+export interface NewsAgentResponse {
+  articles: NewsArticle[];
+  source: 'groq' | 'mock';
+  model: string | null;
+  generatedAt: string;
 }

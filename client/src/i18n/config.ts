@@ -2,14 +2,16 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import fr from '../locales/fr.json';
 import en from '../locales/en.json';
-import ar from '../locales/ar.json';
 
-const getInitialLanguage = (): string => {
+export type SupportedLanguage = 'fr' | 'en';
+export const DEFAULT_LANGUAGE: SupportedLanguage = 'fr';
+
+const getInitialLanguage = (): SupportedLanguage => {
   const saved = localStorage.getItem('smartgrid_lang');
-  if (saved === 'fr' || saved === 'ar' || saved === 'en') {
+  if (saved === 'fr' || saved === 'en') {
     return saved;
   }
-  return 'fr'; // French default
+  return DEFAULT_LANGUAGE;
 };
 
 const initialLang = getInitialLanguage();
@@ -20,19 +22,20 @@ i18n
     resources: {
       fr: { translation: fr },
       en: { translation: en },
-      ar: { translation: ar },
     },
     lng: initialLang,
-    fallbackLng: 'fr',
+    fallbackLng: DEFAULT_LANGUAGE,
+    supportedLngs: ['fr', 'en'],
     interpolation: {
       escapeValue: false, // React already escapes values
     },
   });
 
-// Apply document attributes initially
+// The interface is strictly left-to-right. Always force LTR on the document,
+// even if a stale language preference was stored by an older version.
 if (typeof document !== 'undefined') {
   document.documentElement.lang = initialLang;
-  document.documentElement.dir = initialLang === 'ar' ? 'rtl' : 'ltr';
+  document.documentElement.dir = 'ltr';
 }
 
 export default i18n;

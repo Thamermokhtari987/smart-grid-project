@@ -7,15 +7,13 @@ import {
   DollarSign,
   TrendingUp,
   Clock,
-  CheckCircle2,
-  AlertCircle,
-  HelpCircle,
-  RefreshCw,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { StatCard } from '../components/ui/StatCard';
+import { useLanguage } from '../context/LanguageContext';
 
 export const EnergyTradingPage: React.FC = () => {
+  const { t } = useLanguage();
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -75,65 +73,63 @@ export const EnergyTradingPage: React.FC = () => {
               <Coins className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-extrabold tracking-tight">Simulated Energy Trading Market</h1>
-              <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
-                Surplus solar feed-in dispatch, dynamic tariff monetization &amp; utility credit tracking
-              </p>
+              <h1 className="text-2xl font-extrabold tracking-tight">{t('market_title')}</h1>
+              <p className="text-xs sm:text-sm text-slate-300 mt-0.5">{t('market_subtitle')}</p>
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-semibold text-emerald-400">
           <ShieldCheck className="w-4 h-4" />
-          <span>Active Feed-in Tariff: {price.toFixed(3)} TND / kWh</span>
+          <span>{t('market_active_rate')} {price.toFixed(3)} {t('unit_dt')} / {t('unit_kwh')}</span>
         </div>
       </div>
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         <StatCard
-          title="Current Export Power"
+          title={t('market_current_export')}
           value={stats?.currentExportPowerKw ?? 0.0}
-          unit="kW"
+          unit={t('unit_kw')}
           trend="up"
-          trendValue={`~${stats?.currentRevenuePerHourTnd ?? 0} TND/h`}
-          comparison="Dynamic feed-in"
+          trendValue={`~${stats?.currentRevenuePerHourTnd ?? 0} ${t('unit_dt')}/h`}
+          comparison={t('market_dynamic_feedin')}
           icon={ArrowUpRight}
           iconColor="text-emerald-500"
           glowColor="green"
         />
 
         <StatCard
-          title="Today Exported"
+          title={t('market_today_exported')}
           value={stats?.todayExportedKwh ?? 16.4}
-          unit="kWh"
+          unit={t('unit_kwh')}
           trend="up"
-          trendValue={`+${stats?.todayRevenueTnd ?? 4.10} TND`}
-          comparison="Generated revenue"
+          trendValue={`+${stats?.todayRevenueTnd ?? 4.10} ${t('unit_dt')}`}
+          comparison={t('market_generated_revenue')}
           icon={Coins}
           iconColor="text-amber-500"
           glowColor="solar"
         />
 
         <StatCard
-          title="Monthly Exported"
+          title={t('market_monthly_exported')}
           value={stats?.monthlyExportedKwh ?? 248.5}
-          unit="kWh"
+          unit={t('unit_kwh')}
           trend="up"
-          trendValue={`+${stats?.monthlyRevenueTnd ?? 62.12} TND`}
-          comparison="Current month"
+          trendValue={`+${stats?.monthlyRevenueTnd ?? 62.12} ${t('unit_dt')}`}
+          comparison={t('market_current_month')}
           icon={TrendingUp}
           iconColor="text-blue-500"
           glowColor="blue"
         />
 
         <StatCard
-          title="All-Time Cumulative"
+          title={t('market_alltime')}
           value={stats?.totalExportedKwh ?? 1240.0}
-          unit="kWh"
+          unit={t('unit_kwh')}
           trend="up"
-          trendValue={`+${stats?.totalRevenueTnd ?? 310.0} TND`}
-          comparison="STEG credits credited"
+          trendValue={`+${stats?.totalRevenueTnd ?? 310.0} ${t('unit_dt')}`}
+          comparison={t('market_steg_credits')}
           icon={DollarSign}
           iconColor="text-emerald-400"
           glowColor="green"
@@ -147,17 +143,17 @@ export const EnergyTradingPage: React.FC = () => {
           <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
             <h3 className="font-bold text-slate-900 dark:text-white text-base flex items-center gap-2">
               <Sliders className="w-4 h-4 text-emerald-500" />
-              Trading Parameters
+              {t('market_params')}
             </h3>
-            <span className="text-[10px] uppercase font-bold text-slate-400">Policy Rules</span>
+            <span className="text-[10px] uppercase font-bold text-slate-400">{t('market_policy_rules')}</span>
           </div>
 
           <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
             {/* Auto sell toggle */}
             <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
               <div>
-                <p className="font-bold text-slate-900 dark:text-white">Auto-Selling Surplus</p>
-                <p className="text-slate-400 text-[11px]">Sell only after active loads are 100% supplied</p>
+                <p className="font-bold text-slate-900 dark:text-white">{t('market_auto_sell')}</p>
+                <p className="text-slate-400 text-[11px]">{t('market_auto_sell_desc')}</p>
               </div>
               <input
                 type="checkbox"
@@ -170,7 +166,7 @@ export const EnergyTradingPage: React.FC = () => {
             {/* Selling Price */}
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Feed-In Selling Price (TND / kWh)
+                {t('market_feedin_price')}
               </label>
               <input
                 type="number"
@@ -180,13 +176,13 @@ export const EnergyTradingPage: React.FC = () => {
                 onChange={(e) => setPrice(Number(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white"
               />
-              <p className="text-[10px] text-slate-400 mt-1">Official STEG residential surplus reference: 0.250 TND</p>
+              <p className="text-[10px] text-slate-400 mt-1">{t('market_official_ref')}</p>
             </div>
 
             {/* Min Reserve */}
             <div>
               <div className="flex justify-between font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                <span>Minimum Battery Reserve</span>
+                <span>{t('market_min_reserve')}</span>
                 <span className="text-purple-500 font-bold">{minReserve}%</span>
               </div>
               <input
@@ -197,13 +193,13 @@ export const EnergyTradingPage: React.FC = () => {
                 onChange={(e) => setMinReserve(Number(e.target.value))}
                 className="w-full accent-purple-600"
               />
-              <p className="text-[10px] text-slate-400 mt-1">Never sell storage energy below this safety margin.</p>
+              <p className="text-[10px] text-slate-400 mt-1">{t('market_min_reserve_desc')}</p>
             </div>
 
             {/* Threshold */}
             <div>
               <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Minimum Export Surplus Threshold (kW)
+                {t('market_min_export')}
               </label>
               <input
                 type="number"
@@ -220,7 +216,7 @@ export const EnergyTradingPage: React.FC = () => {
               disabled={savingSettings}
               className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-all shadow-md shadow-emerald-600/30"
             >
-              {savingSettings ? 'Updating...' : 'Save Market Policy'}
+              {savingSettings ? t('market_updating') : t('market_save_policy')}
             </button>
           </form>
         </div>
@@ -231,12 +227,12 @@ export const EnergyTradingPage: React.FC = () => {
             <div>
               <h3 className="font-bold text-slate-900 dark:text-white text-base flex items-center gap-2">
                 <Clock className="w-4 h-4 text-blue-500" />
-                Recent Simulated Export Transactions
+                {t('market_recent')}
               </h3>
-              <p className="text-xs text-slate-400">Real-time ledger of exported surplus electricity batches</p>
+              <p className="text-xs text-slate-400">{t('market_recent_desc')}</p>
             </div>
             <span className="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500">
-              Audit Verified
+              {t('market_audit')}
             </span>
           </div>
 
@@ -244,19 +240,17 @@ export const EnergyTradingPage: React.FC = () => {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-400 uppercase tracking-wider text-[10px]">
                 <tr>
-                  <th className="py-2.5 px-3">Timestamp</th>
-                  <th className="py-2.5 px-3">Energy Exported</th>
-                  <th className="py-2.5 px-3">Unit Price</th>
-                  <th className="py-2.5 px-3">Credit Earned</th>
-                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3">{t('market_timestamp')}</th>
+                  <th className="py-2.5 px-3">{t('market_energy_exported')}</th>
+                  <th className="py-2.5 px-3">{t('market_unit_price')}</th>
+                  <th className="py-2.5 px-3">{t('market_credit_earned')}</th>
+                  <th className="py-2.5 px-3">{t('market_status')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
                 {(!stats?.recentTransactions || stats.recentTransactions.length === 0) ? (
                   <tr>
-                    <td colSpan={5} className="py-6 text-center text-slate-400">
-                      No export transactions recorded yet.
-                    </td>
+                    <td colSpan={5} className="py-6 text-center text-slate-400">{t('market_no_tx')}</td>
                   </tr>
                 ) : (
                   stats.recentTransactions.slice(0, 8).map((tx: any) => (
@@ -264,19 +258,11 @@ export const EnergyTradingPage: React.FC = () => {
                       <td className="py-2.5 px-3 font-mono text-slate-400">
                         {new Date(tx.timestamp).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                       </td>
-                      <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
-                        {tx.energyKwh} kWh
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-500">
-                        {tx.pricePerKwh.toFixed(3)} TND
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-emerald-500">
-                        +{tx.totalAmountTnd.toFixed(3)} TND
-                      </td>
+                      <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">{tx.energyKwh} {t('unit_kwh')}</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-500">{tx.pricePerKwh.toFixed(3)} {t('unit_dt')}</td>
+                      <td className="py-2.5 px-3 font-bold text-emerald-500">+{tx.totalAmountTnd.toFixed(3)} {t('unit_dt')}</td>
                       <td className="py-2.5 px-3">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-500">
-                          COMPLETED
-                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-500">{t('market_completed')}</span>
                       </td>
                     </tr>
                   ))
@@ -286,10 +272,12 @@ export const EnergyTradingPage: React.FC = () => {
           </div>
 
           <div className="p-3 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
-            <strong>Simulation Notice:</strong> All grid feed-in operations and monetary credits are simulated based on the configured STEG solar self-consumption surplus framework. No actual financial payments or physical grid injections are executed.
+            <strong>{t('market_notice_title')}</strong> {t('market_notice_desc')}
           </div>
         </div>
       </div>
+
+      {loading && <span className="sr-only">{t('loading_data')}</span>}
     </div>
   );
 };

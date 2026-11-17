@@ -11,6 +11,8 @@ import {
   Tv,
   Eye,
   TrendingUp,
+  Zap,
+  Timer,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -22,12 +24,16 @@ import {
   Cell,
 } from 'recharts';
 import { api } from '../services/api';
-import { Zone, Appliance } from '../types';
+import { Zone, Appliance, ZoneNumber } from '../types';
 import { Modal } from '../components/ui/Modal';
 import { useLanguage } from '../context/LanguageContext';
+import { useSystem } from '../context/SystemContext';
+import { SurvivalHorizonWidget } from '../components/ui/SurvivalHorizonWidget';
+import { localizedEntityName } from '../i18n/localize';
 
-export const ZonesPage: React.FC = () => {
+export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useLanguage();
+  const { shedZones, zoneBoost, survival, enableZoneBoost, cancelZoneBoost } = useSystem();
   const [zones, setZones] = useState<Zone[]>([]);
   const [appliances, setAppliances] = useState<Appliance[]>([]);
   const [selectedZone, setSelectedZone] = useState<Zone | null>(null);
@@ -55,9 +61,24 @@ export const ZonesPage: React.FC = () => {
     fetchZones();
   }, []);
 
-  const totalLoad = zones.reduce((sum, z) => sum + (z.isConnected ? z.currentConsumption : 0), 0);
+  // Live island-mode and boost overrides are visual only; the editable zone
+  // records fetched from the API remain unchanged.
+  const displayZones: Zone[] = zones.map((zone) => {
+    const boosted = zoneBoost?.active && zoneBoost.zoneNumber === zone.zoneNumber;
+    const shed = shedZones.includes(zone.zoneNumber) && !boosted;
+    if (shed) {
+      return { ...zone, currentConsumption: 0, isConnected: false, reductionPercent: 100 };
+    }
+    if (boosted) {
+      return { ...zone, currentConsumption: Number((zone.currentConsumption * 1.25).toFixed(2)) };
+    }
+    return zone;
+  });
 
-  const handleToggleConnection = async (zone: Zone) => {
+  const totalLoad = displayZones.reduce((sum, z) => sum + (z.isConnected ? z.currentConsumption : 0), 0);
+
+  const handleToggleConnection = async (displayZone: Zone) => {
+    const zone = zones.find((item) => item.id === displayZone.id) ?? displayZone;
     try {
       const updated = await api.updateZone(zone.id, {
         isConnected: !zone.isConnected,
@@ -102,9 +123,9 @@ export const ZonesPage: React.FC = () => {
   };
 
   // Comparison chart data
-  const comparisonData = zones.map(z => ({
+  const comparisonData = displayZones.map(z => ({
     name: `Zone ${z.zoneNumber}`,
-    label: z.name,
+    label: localizedEntityName(z.name, t),
     current: z.isConnected ? z.currentConsumption : 0,
     daily: z.dailyConsumption,
     color: z.color,
@@ -128,29 +149,59 @@ export const ZonesPage: React.FC = () => {
   return (
     <div className="space-y-8 pb-12">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2.5">
-            <Layers className="w-6 h-6 text-blue-600 dark:text-cyan-400" />
-            {t('zones_title')}
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {t('zones_subtitle')}
-          </p>
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div>
+            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2.5">
+              <Layers className="w-6 h-6 text-blue-600 dark:text-cyan-400" />
+              {t('zones_title')}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+              {t('zones_subtitle')}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 text-xs text-blue-600 dark:text-cyan-400 font-medium">
+            <ShieldAlert className="w-4 h-4" />
+            <span>{t('zone_1_desc')}</span>
+          </div>
         </div>
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 text-xs text-blue-600 dark:text-cyan-400 font-medium">
-          <ShieldAlert className="w-4 h-4" />
-          <span>{t('zone_1_desc')}</span>
-        </div>
+      )}
+
+      {/* Extra top spacing keeps the widget clear of the fixed emergency banner. */}
+      <div className="mt-4">
+        <SurvivalHorizonWidget compact />
       </div>
+
+      {zoneBoost?.active && survival && survival.zone1OnlyHours < 8 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/40 text-rose-500">
+          <div className="flex items-start gap-2.5">
+            <Zap className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <p className="text-xs font-semibold">
+              {t('zone_boost_warning', {
+                zone: zoneBoost.zoneNumber,
+                hours: survival.zone1OnlyHours.toFixed(1),
+              })}
+            </p>
+          </div>
+          <button
+            onClick={cancelZoneBoost}
+            className="px-3 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-xs font-bold hover:bg-rose-500/30"
+          >
+            {t('zone_boost_cancel')}
+          </button>
+        </div>
+      )}
 
       {/* 4 Distinct Zone Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {zones.map((zone) => {
+        {displayZones.map((zone) => {
           const zoneAppliances = appliances.filter(a => a.zoneId === zone.id);
           const percentOfTotal = totalLoad > 0 && zone.isConnected
             ? ((zone.currentConsumption / totalLoad) * 100).toFixed(1)
             : '0.0';
+          const boostActiveHere = Boolean(
+            zoneBoost?.active && zoneBoost.zoneNumber === zone.zoneNumber,
+          );
 
           return (
             <div
@@ -190,8 +241,8 @@ export const ZonesPage: React.FC = () => {
                   </span>
                 </div>
 
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white mt-2 truncate">
-                  {zone.name}
+                <h3 className="min-h-[2.75rem] text-base font-bold leading-snug text-slate-900 dark:text-white mt-2 break-words">
+                  {localizedEntityName(zone.name, t)}
                 </h3>
 
                 {/* Consumption Figure */}
@@ -206,6 +257,13 @@ export const ZonesPage: React.FC = () => {
                     {t('zone_power_limit')}: {zone.maxLimit} kW
                   </span>
                 </div>
+
+                {boostActiveHere && (
+                  <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-500 text-[11px] font-bold">
+                    <Timer className="w-3 h-3" />
+                    {t('zone_boost_active', { minutes: zoneBoost.remainingMinutes })}
+                  </div>
+                )}
 
                 {/* Reduction or Connection status */}
                 <div className="mt-2">
@@ -258,34 +316,57 @@ export const ZonesPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Action Buttons */}
-              <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-2">
+              {/* Action Buttons — identical two-row footer on every zone card */}
+              <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800/80 space-y-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleToggleConnection(zone)}
+                    className={`flex-1 min-w-0 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                      zone.isConnected
+                        ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 border border-rose-500/20'
+                        : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20'
+                    }`}
+                  >
+                    <Power className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {zone.isConnected ? t('disconnect') : t('reconnect')}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => handleOpenEdit(zone)}
+                    className="p-2 shrink-0 rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 transition-colors"
+                    title={t('edit')}
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    onClick={() => handleOpenView(zone)}
+                    className="p-2 shrink-0 rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 transition-colors"
+                    title={t('view_all')}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
                 <button
-                  onClick={() => handleToggleConnection(zone)}
-                  className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
-                    zone.isConnected
-                      ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 border border-rose-500/20'
-                      : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20'
+                  onClick={() => (
+                    boostActiveHere
+                      ? cancelZoneBoost()
+                      : enableZoneBoost(zone.zoneNumber as ZoneNumber)
+                  )}
+                  className={`w-full min-w-0 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 border ${
+                    boostActiveHere
+                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
+                      : 'bg-blue-500/10 text-blue-600 dark:text-blue-300 border-blue-500/30 hover:bg-blue-500/20'
                   }`}
+                  title={t('zone_boost_hint')}
                 >
-                  <Power className="w-3.5 h-3.5" />
-                  {zone.isConnected ? t('disconnect') : t('reconnect')}
-                </button>
-
-                <button
-                  onClick={() => handleOpenEdit(zone)}
-                  className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 transition-colors"
-                  title={t('edit')}
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  onClick={() => handleOpenView(zone)}
-                  className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 transition-colors"
-                  title={t('view_all')}
-                >
-                  <Eye className="w-3.5 h-3.5" />
+                  <Zap className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {boostActiveHere ? t('zone_boost_cancel') : t('zone_boost_button')}
+                  </span>
                 </button>
               </div>
             </div>
@@ -332,7 +413,7 @@ export const ZonesPage: React.FC = () => {
       <Modal
         isOpen={isEditModalOpen}
         onClose={() => setIsEditModalOpen(false)}
-        title={`${t('edit')}: ${selectedZone?.name || ''}`}
+        title={`${t('edit')}: ${localizedEntityName(selectedZone?.name, t)}`}
         subtitle={t('edit_zone_modal_title')}
       >
         <form onSubmit={handleSaveEdit} className="space-y-4">
@@ -368,7 +449,7 @@ export const ZonesPage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                {t('priority_critical').split(' ')[0]} Level (1-4)
+                {t('zone_priority_level')}
               </label>
               <input
                 type="number"
@@ -431,7 +512,7 @@ export const ZonesPage: React.FC = () => {
       <Modal
         isOpen={isViewModalOpen}
         onClose={() => setIsViewModalOpen(false)}
-        title={`${selectedZone?.name}`}
+        title={localizedEntityName(selectedZone?.name, t)}
         subtitle={`${t('nav_appliances')} • Zone ${selectedZone?.zoneNumber}`}
       >
         <div className="space-y-4">
@@ -466,7 +547,7 @@ export const ZonesPage: React.FC = () => {
                 </div>
                 <div className="text-right">
                   <span className="font-bold text-blue-500">{app.estimatedDailyKwh} kWh</span>
-                  <p className="text-[10px] text-slate-400">Class {app.energyClass}</p>
+                  <p className="text-[10px] text-slate-400">{t('energy_class')} {app.energyClass}</p>
                 </div>
               </div>
             ))}

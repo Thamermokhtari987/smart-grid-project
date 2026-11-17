@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Globe, ChevronDown, Check } from 'lucide-react';
+import { ChevronDown, Check } from 'lucide-react';
 import { useLanguage, Language } from '../../context/LanguageContext';
 
 interface LanguageSelectorProps {
@@ -7,19 +7,18 @@ interface LanguageSelectorProps {
   className?: string;
 }
 
+const languages: { code: Language; name: string; nativeName: string; flag: string }[] = [
+  { code: 'fr', name: 'Français', nativeName: 'Français (Défaut)', flag: '🇫🇷' },
+  { code: 'en', name: 'English', nativeName: 'English (US)', flag: '🇬🇧' },
+];
+
 export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
   variant = 'header',
   className = '',
 }) => {
-  const { language, setLanguage, isRtl } = useLanguage();
+  const { language, setLanguage, t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-
-  const languages: { code: Language; name: string; nativeName: string; flag: string }[] = [
-    { code: 'fr', name: 'Français', nativeName: 'Français (Défaut)', flag: '🇫🇷' },
-    { code: 'ar', name: 'Arabe', nativeName: 'العربية (تونس)', flag: '🇹🇳' },
-    { code: 'en', name: 'English', nativeName: 'English (US)', flag: '🇬🇧' },
-  ];
 
   const currentLang = languages.find((l) => l.code === language) || languages[0];
 
@@ -35,7 +34,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
 
   if (variant === 'settings') {
     return (
-      <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 ${className}`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 ${className}`}>
         {languages.map((item) => {
           const isSelected = item.code === language;
           return (
@@ -74,7 +73,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors shadow-sm text-xs sm:text-sm font-medium"
-        title="Changer de langue / Change language / تغيير اللغة"
+        title={t('language_selector')}
       >
         <span className="text-base">{currentLang.flag}</span>
         <span className="font-semibold">{currentLang.nativeName.split(' ')[0]}</span>
@@ -82,14 +81,10 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
       </button>
 
       {isOpen && (
-        <div
-          className={`absolute mt-2 w-48 rounded-2xl shadow-2xl py-1.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#101B2D] z-50 animate-in fade-in zoom-in-95 duration-150 ${
-            isRtl ? 'left-0' : 'right-0'
-          }`}
-        >
+        <div className="absolute right-0 mt-2 w-48 rounded-2xl shadow-2xl py-1.5 border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#101B2D] z-50 animate-in fade-in zoom-in-95 duration-150">
           <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800/80 mb-1">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              {isRtl ? 'اختر اللغة' : language === 'fr' ? 'Sélectionner la langue' : 'Select language'}
+              {t('language_selector')}
             </span>
           </div>
 

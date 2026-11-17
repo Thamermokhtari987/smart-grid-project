@@ -30,8 +30,9 @@ import { api } from '../services/api';
 import { Appliance, Zone } from '../types';
 import { Modal } from '../components/ui/Modal';
 import { useLanguage } from '../context/LanguageContext';
+import { localizedEntityName } from '../i18n/localize';
 
-export const AppliancePage: React.FC = () => {
+export const AppliancePage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useLanguage();
   const [appliances, setAppliances] = useState<Appliance[]>([]);
   const [zones, setZones] = useState<Zone[]>([]);
@@ -132,10 +133,9 @@ export const AppliancePage: React.FC = () => {
     intensity: number
   ) => {
     try {
-      const result = await api.simulateApplianceAging({
-        applianceId,
-        years,
-        degradationRate: degRate,
+      const result = await api.simulateApplianceAging(applianceId, {
+        simulationYears: years,
+        annualEfficiencyDegradation: degRate,
         maintenanceCondition: condition,
         usageIntensity: intensity,
       });
@@ -152,25 +152,37 @@ export const AppliancePage: React.FC = () => {
   return (
     <div className="space-y-8 pb-12">
       {/* Header & Add Button */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2.5">
-            <Cpu className="w-6 h-6 text-blue-600 dark:text-cyan-400" />
-            {t('appliances_title')}
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {t('appliances_subtitle')}
-          </p>
-        </div>
+      {!embedded ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-3xl bg-white dark:bg-[#101B2D] border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div>
+            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2.5">
+              <Cpu className="w-6 h-6 text-blue-600 dark:text-cyan-400" />
+              {t('appliances_title')}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+              {t('appliances_subtitle')}
+            </p>
+          </div>
 
-        <button
-          onClick={() => setIsAddModalOpen(true)}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition-all self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          {t('add_appliance')}
-        </button>
-      </div>
+          <button
+            onClick={() => setIsAddModalOpen(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition-all self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4" />
+            {t('add_appliance')}
+          </button>
+        </div>
+      ) : (
+        <div className="flex justify-end">
+          <button
+            onClick={() => setIsAddModalOpen(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            {t('add_appliance')}
+          </button>
+        </div>
+      )}
 
       {/* Zone Filters */}
       <div className="flex flex-wrap items-center gap-2">
@@ -195,7 +207,7 @@ export const AppliancePage: React.FC = () => {
             }`}
           >
             <span className="w-2 h-2 rounded-full" style={{ backgroundColor: z.color }} />
-            Zone {z.zoneNumber}: {z.name}
+            Zone {z.zoneNumber}: {localizedEntityName(z.name, t)}
           </button>
         ))}
       </div>
@@ -217,10 +229,10 @@ export const AppliancePage: React.FC = () => {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                      {app.category}
+                      {localizedEntityName(app.category, t)}
                     </span>
                     <h3 className="font-bold text-base text-slate-900 dark:text-white mt-1.5 line-clamp-1">
-                      {app.name}
+                      {localizedEntityName(app.name, t)}
                     </h3>
                   </div>
 
@@ -231,7 +243,7 @@ export const AppliancePage: React.FC = () => {
 
                 <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <span className="w-2 h-2 rounded-full" style={{ backgroundColor: zoneObj?.color || '#3B82F6' }} />
-                  <span>{zoneObj ? `${zoneObj.name} (P${zoneObj.priorityLevel})` : t('all')}</span>
+                  <span>{zoneObj ? `${localizedEntityName(zoneObj.name, t)} (P${zoneObj.priorityLevel})` : t('all')}</span>
                 </div>
 
                 {/* Energy Numbers */}
@@ -264,7 +276,7 @@ export const AppliancePage: React.FC = () => {
 
                 {/* Aging indicator */}
                 <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs">
-                  <span className="text-slate-400">{t('appliance_age_years')}: {app.ageYears} ({app.maintenanceCondition})</span>
+                  <span className="text-slate-400">{t('appliance_age_years')}: {app.ageYears} ({localizedEntityName(app.maintenanceCondition, t)})</span>
                   {percentOver > 0 ? (
                     <span className="font-semibold text-rose-500">
                       +{percentOver}% ({t('appliance_aging_factor')})
@@ -353,7 +365,7 @@ export const AppliancePage: React.FC = () => {
               >
                 {zones.map(z => (
                   <option key={z.id} value={z.id}>
-                    Zone {z.zoneNumber}: {z.name} (P{z.priorityLevel})
+                    Zone {z.zoneNumber}: {localizedEntityName(z.name, t)} (P{z.priorityLevel})
                   </option>
                 ))}
               </select>
@@ -393,7 +405,7 @@ export const AppliancePage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Classe Énergie
+                {t('energy_class')}
               </label>
               <select
                 value={formData.energyClass}
@@ -441,17 +453,17 @@ export const AppliancePage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                État
+                {t('maintenance_condition')}
               </label>
               <select
                 value={formData.maintenanceCondition}
                 onChange={(e) => setFormData({ ...formData, maintenanceCondition: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
               >
-                <option value="Excellent">Excellent</option>
-                <option value="Good">Bon / Good</option>
-                <option value="Fair">Moyen / Fair</option>
-                <option value="Poor">Usé / Poor</option>
+                <option value="Excellent">{t('condition_excellent')}</option>
+                <option value="Good">{t('condition_good')}</option>
+                <option value="Fair">{t('condition_fair')}</option>
+                <option value="Poor">{t('condition_poor')}</option>
               </select>
             </div>
           </div>
@@ -478,7 +490,7 @@ export const AppliancePage: React.FC = () => {
       <Modal
         isOpen={isAgingModalOpen}
         onClose={() => setIsAgingModalOpen(false)}
-        title={`${t('consumption_evolution')}: ${selectedAppliance?.name}`}
+        title={`${t('consumption_evolution')}: ${localizedEntityName(selectedAppliance?.name, t)}`}
         subtitle={t('appliances_subtitle')}
         maxWidth="max-w-4xl"
       >
@@ -488,7 +500,7 @@ export const AppliancePage: React.FC = () => {
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-4 text-xs">
               <div>
                 <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Horizon: {simYears} Yrs
+                  {t('horizon_years')}: {simYears} {t('years_short')}
                 </label>
                 <input
                   type="range"
@@ -525,7 +537,7 @@ export const AppliancePage: React.FC = () => {
 
               <div>
                 <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Condition
+                  {t('maintenance_condition')}
                 </label>
                 <select
                   value={simCondition}
@@ -536,16 +548,16 @@ export const AppliancePage: React.FC = () => {
                   }}
                   className="w-full px-2 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
                 >
-                  <option value="Excellent">Excellent</option>
-                  <option value="Good">Bon</option>
-                  <option value="Fair">Moyen</option>
-                  <option value="Poor">Dégradé</option>
+                  <option value="Excellent">{t('condition_excellent')}</option>
+                  <option value="Good">{t('condition_good')}</option>
+                  <option value="Fair">{t('condition_fair')}</option>
+                  <option value="Poor">{t('condition_poor')}</option>
                 </select>
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Intensité: {simUsageIntensity}x
+                  {t('usage_intensity')}: {simUsageIntensity}x
                 </label>
                 <input
                   type="range"
@@ -635,7 +647,7 @@ export const AppliancePage: React.FC = () => {
                 <div>
                   <span className="text-slate-400">{t('annual_savings')}</span>
                   <p className="text-base font-extrabold text-emerald-500">
-                    +{agingSimulationResult.replacementComparison.annualSavingsTnd} DT / an
+                    +{agingSimulationResult.replacementComparison.annualSavingsTnd} {t('unit_dt')} / {t('per_year')}
                   </p>
                 </div>
                 <div>
@@ -647,7 +659,7 @@ export const AppliancePage: React.FC = () => {
                 <div>
                   <span className="text-slate-400">{t('payback_period')}</span>
                   <p className="text-base font-extrabold text-blue-500">
-                    {agingSimulationResult.replacementComparison.paybackPeriodYears} Ans
+                    {agingSimulationResult.replacementComparison.paybackPeriodYears} {t('saving_years')}
                   </p>
                 </div>
               </div>

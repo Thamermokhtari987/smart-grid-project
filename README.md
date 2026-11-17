@@ -130,6 +130,9 @@ A modern, commercial-grade, full-stack web application designed to monitor, anal
 ### 12. 🔔 Alerts & Notification Center
 - Severity tiers: **CRITICAL**, **WARNING**, **INFORMATION**.
 - Filtering, read/unread status, and batch acknowledgment.
+- Routine alerts stay in the header bell; clicking any bell item closes the dropdown and opens the full history at `/notifications` (also available as `/logs`; legacy `/alerts` redirects there).
+- Notification titles, descriptions, severities, and component labels are translated at render time via `client/src/services/notificationI18n.ts`, so stored alerts follow the active `fr`/`en` UI language — including Open-Meteo weather-reserve alerts.
+- A slim, dismissible red global banner appears directly below the header on every page only for **island mode** or **Zone 1 autonomy under 4 hours**. Dismissal is tracked per reason and resets once the emergency clears.
 
 ### 13. 🌱 Environmental Analytics & Carbon Offset
 - Tunisian grid emissions factor (0.580 kg CO₂ / kWh).
@@ -140,13 +143,69 @@ A modern, commercial-grade, full-stack web application designed to monitor, anal
 
 ### 15. ⚙️ Settings
 - Custom platform branding, currency (TND), language, operating dispatch mode, and simulation speed.
+- **Open-Meteo configuration**: forecast latitude/longitude (default Sfax: `34.74`, `10.76`), total panel area, and module efficiency. Changing coordinates re-fetches the forecast and recalculates PV estimates.
+
+### 16. 🌤️ Open-Meteo Solar Prediction & Dynamic Reserve
+- Live hourly forecast using the free **Open-Meteo** API:
+  - Default endpoint: `https://api.open-meteo.com/v1/forecast?latitude=34.74&longitude=10.76&hourly=shortwave_radiation,temperature_2m,cloud_cover`
+  - Inputs: `shortwave_radiation` (W/m²), `temperature_2m` (°C), and `cloud_cover` (%).
+  - Predicted PV output uses configured array geometry and cell-temperature derating:
+    `P(W) = G × A × η × [1 − 0.004 × max(0, Tcell − 25)]` with `Tcell ≈ Tambient + 0.03 × G`.
+  - The next 24 hours of predicted solar generation are overlaid on the main Overview chart alongside actual consumption.
+- A 24-hour cloud/radiation risk check (average cloud cover ≥ 60%, peak ≥ 90%, or ≥ 6 low-solar daylight hours) raises the effective `min_soc_reserve` to at least 45% and +15 points above the configured reserve.
+- The alert also appears in the top-bar notification bell (one per calendar day/coordinate pair). All reserve changes are non-destructive live overrides; the saved `minBatteryReservePct` is never rewritten.
+
+### 17. 🛟 Survival Horizon & Blackout Island Mode
+- **Survival Horizon Widget** on `/` and `/zones`: combines usable battery energy, effective reserve, active zone loads, staged shedding, boosts, and the solar forecast to display a live countdown such as *"Zones 1 & 2 guaranteed for 18h 30m • Zone 3 sheds at 20:15"*.
+- **Simuler Coupure Réseau (Mode Îlot)** toggle next to `Mode: AUTOMATIQUE` in the top header:
+  - Sets the displayed utility grid supply to **`0 kW (COUPÉ)`** (`0 kW (CUT)` in English).
+  - **Staged shedding**: Zone 4 is cut first, Zone 3 follows after 8 seconds, and Zone 1 (fridge & medical devices) stays locked ON.
+  - Exposes a live emergency countdown before Zone 2 shedding and the current shedding stage in the widget.
+  - **Boost Temporaire (1h)** on Zones 2 and 3 temporarily raises that zone by 25% for one hour (and can briefly restore a shed Zone 3). The widget recalculates autonomy and warns when Zone 1 survival drops below 8 hours.
+  - Implemented as live API/UI overrides; the core simulation engine math, saved operator configuration, and authentication remain untouched.
+
+### 18. 🤖 AI Clean Energy News Agent
+- `/news` fetches live RSS items from **CleanTechnica** (`https://cleantechnica.com/feed/`) and **PV Magazine** (`https://www.pv-magazine.com/feed/`) server-side, then uses the **Groq API** endpoint `https://api.groq.com/openai/v1/chat/completions` with model `llama-3.3-70b-versatile` via `process.env.GROQ_API_KEY`.
+- Groq receives only each RSS item's title and description and returns just `summary_bullets` (3 homeowner-friendly takeaways) and `prosumer_tip`. The server attaches the exact RSS `<link>` as `source_url`, with `source_name` from the feed, so AI cannot invent or alter links.
+- Cards include a visible **Actualiser via Agent IA** button that forces a fresh agent run, plus three topic pills: `Solaire Résidentiel`, `Batteries & Stockage`, and `Réseaux Intelligents`.
+- If `GROQ_API_KEY` is absent or the Groq/RSS requests fail, a curated bilingual mock dataset keeps the page fully functional.
+
+---
+
+## 🧠 Feature Architecture
+
+The prediction, resilience, and intelligence layers are deliberately additive:
+
+```
+Open-Meteo ──> client/src/services/meteoService.ts ──> SystemContext
+     │                                                  │
+     │                                                  ├─> Overview chart (24h predicted solar)
+     │                                                  ├─> /api/weather/reserve (live min_soc_reserve override)
+     │                                                  ├─> /api/alerts/weather-reserve (bell notification)
+     │                                                  └─> survivalService.ts ──> Survival widget (`/` + `/zones`)
+                                                                                │
+Header toggle ──> /api/blackout ──> staged shed state ─────────────────────────┤
+Zone 2/3 boost ──> /api/zone/boost ──> temporary engine input overrides ───────┘
+
+Notification record ──> notificationI18n.ts ──> header bell + /notifications
+Critical state ──> EmergencyBanner ──> global top banner (island mode / <4 h Zone 1)
+
+RSS <item> ──> server/src/services/newsAgentService.ts ──> Groq (title + description only)
+                                                      └──> /api/news-agent ──> /news cards
+```
+
+- **No engine or auth changes**: `server/src/simulation/engine.ts` and authentication logic are unmodified. Blackout staging and boosts are injected as per-request `zoneOverrides` from `server/src/routes/api.ts`.
+- **No destructive settings writes**: weather reserve protection is an in-memory override of `min_soc_reserve`; the persisted `minBatteryReservePct` remains operator-owned.
+- **i18n**: `fr.json` and `en.json` remain the single source of UI copy, strictly LTR, with French as the default.
+- **Resilience**: deterministic clear-sky telemetry is used when history is empty; curated mock articles are used when Groq/RSS is unavailable.
 
 ---
 
 ## 🛠️ Technology Stack
 
-- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Lucide React, Framer Motion, Recharts.
+- **Frontend**: React, TypeScript, Vite, Tailwind CSS, Lucide React, Framer Motion, Recharts.
 - **Backend**: Node.js, Express.js, TypeScript.
+- **External intelligence**: Open-Meteo forecast API, Groq chat-completions API, clean-energy RSS feeds.
 - **Database & ORM**: SQLite / PostgreSQL with Prisma ORM.
 
 ---
@@ -157,17 +216,29 @@ A modern, commercial-grade, full-stack web application designed to monitor, anal
 - Node.js >= 18
 - pnpm or npm
 
-### 2. Quick Start (Development Mode)
+### 2. Environment Variables
+Create `server/.env` to enable the AI news agent (the app falls back to a mock dataset when the key is missing):
+
+```env
+GROQ_API_KEY=your_groq_api_key_here
+PORT=5000
+```
+
+### 3. Quick Start (Development Mode)
 Run both backend API (port 5000) and frontend client (port 3000) with hot-reloading:
 ```bash
+npm install
+npm run prisma:push --prefix server   # syncs SQLite schema and generates the client
 npm run dev
 ```
+
+> The Prisma client generator writes to `server/src/generated/prisma` (configured in `server/prisma/schema.prisma`) so schema regeneration is reliable on Windows/OneDrive workspaces. `server/src/db.ts` imports from that generated path.
 
 Open your browser at:
 - **Frontend App**: `http://localhost:3000`
 - **Backend API**: `http://localhost:5000/api`
 
-### 3. Production Build & Execution
+### 4. Production Build & Execution
 Build and run the production server (serves both API and production frontend on port 5000):
 ```bash
 npm run build

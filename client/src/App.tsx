@@ -1,30 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
-import { LanguageProvider, useLanguage } from './context/LanguageContext';
-import { SystemProvider } from './context/SystemContext';
+import { LanguageProvider } from './context/LanguageContext';
+import { SystemProvider, useSystem } from './context/SystemContext';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
+import { EmergencyBanner, type EmergencyReason } from './components/layout/EmergencyBanner';
 
 import { OverviewPage } from './pages/OverviewPage';
 import { EnergyMonitoringPage } from './pages/EnergyMonitoringPage';
-import { ZonesPage } from './pages/ZonesPage';
-import { AppliancePage } from './pages/AppliancePage';
+import { ZonesHubPage } from './pages/ZonesHubPage';
 import { BatteryPage } from './pages/BatteryPage';
-import { SmartDistributionPage } from './pages/SmartDistributionPage';
 import { EnergyTradingPage } from './pages/EnergyTradingPage';
-import { SimulationCenterPage } from './pages/SimulationCenterPage';
-import { AnalyticsReportsPage } from './pages/AnalyticsReportsPage';
-import { StegBillSimulatorPage } from './pages/StegBillSimulatorPage';
-import { SolarSavingsPage } from './pages/SolarSavingsPage';
-import { AlertsPage } from './pages/AlertsPage';
-import { CarbonFootprintPage } from './pages/CarbonFootprintPage';
-import { MonthlyReportsPage } from './pages/MonthlyReportsPage';
+import { ImpactPage } from './pages/ImpactPage';
+import { NewsPage } from './pages/NewsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AlertsPage } from './pages/AlertsPage';
 
 function MainLayout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const { isRtl } = useLanguage();
+  const { isBlackout, survival } = useSystem();
+  const [dismissedEmergency, setDismissedEmergency] = useState<EmergencyReason>(null);
+
+  const emergencyReason: EmergencyReason = isBlackout
+    ? 'blackout'
+    : survival && survival.zone1OnlyHours < 4
+      ? 'low-autonomy'
+      : null;
+
+  useEffect(() => {
+    if (!emergencyReason) setDismissedEmergency(null);
+  }, [emergencyReason]);
+
+  const showEmergencyBanner = emergencyReason !== null && dismissedEmergency !== emergencyReason;
 
   return (
     <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B111E] text-slate-900 dark:text-slate-100 transition-colors duration-200">
@@ -37,31 +45,50 @@ function MainLayout() {
       {/* Top Navigation */}
       <Header sidebarCollapsed={sidebarCollapsed} />
 
+      {/* Global emergency banner (island mode or <4 h Zone 1 autonomy) */}
+      <EmergencyBanner
+        sidebarCollapsed={sidebarCollapsed}
+        reason={showEmergencyBanner ? emergencyReason : null}
+        zone1Hours={survival?.zone1OnlyHours ?? null}
+        onDismiss={() => setDismissedEmergency(emergencyReason)}
+      />
+
       {/* Main Page Content */}
       <main
-        className={`transition-all duration-300 ease-in-out pt-20 px-6 sm:px-8 pb-12 ${
-          isRtl
-            ? sidebarCollapsed ? 'mr-20 ml-0' : 'mr-64 ml-0'
-            : sidebarCollapsed ? 'ml-20 mr-0' : 'ml-64 mr-0'
-        }`}
+        className={`transition-all duration-300 ease-in-out px-6 sm:px-8 pb-12 ${
+          showEmergencyBanner ? 'pt-32' : 'pt-20'
+        } ${sidebarCollapsed ? 'ml-20' : 'ml-64'}`}
       >
-        <div className="max-w-7xl mx-auto">
+        <div className="max-w-7xl mx-auto min-w-0">
           <Routes>
+            {/* Seven core pages */}
             <Route path="/" element={<OverviewPage />} />
-            <Route path="/monitoring" element={<EnergyMonitoringPage />} />
-            <Route path="/zones" element={<ZonesPage />} />
-            <Route path="/appliances" element={<AppliancePage />} />
+            <Route path="/zones" element={<ZonesHubPage />} />
             <Route path="/batteries" element={<BatteryPage />} />
-            <Route path="/distribution" element={<SmartDistributionPage />} />
-            <Route path="/trading" element={<EnergyTradingPage />} />
-            <Route path="/simulation" element={<SimulationCenterPage />} />
-            <Route path="/analytics" element={<AnalyticsReportsPage />} />
-            <Route path="/steg" element={<StegBillSimulatorPage />} />
-            <Route path="/savings" element={<SolarSavingsPage />} />
-            <Route path="/alerts" element={<AlertsPage />} />
-            <Route path="/carbon" element={<CarbonFootprintPage />} />
-            <Route path="/reports" element={<MonthlyReportsPage />} />
+            <Route path="/market" element={<EnergyTradingPage />} />
+            <Route path="/impact" element={<ImpactPage />} />
+            <Route path="/news" element={<NewsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
+
+            {/* Dedicated notification history/log page reached from the header bell */}
+            <Route path="/notifications" element={<AlertsPage />} />
+            <Route path="/logs" element={<AlertsPage />} />
+
+            {/* Kept working, but intentionally hidden from the sidebar */}
+            <Route path="/monitoring" element={<EnergyMonitoringPage />} />
+
+            {/* Redirect legacy URLs to their new merged homes */}
+            <Route path="/appliances" element={<Navigate to="/zones" replace />} />
+            <Route path="/distribution" element={<Navigate to="/zones" replace />} />
+            <Route path="/steg" element={<Navigate to="/impact" replace />} />
+            <Route path="/savings" element={<Navigate to="/impact" replace />} />
+            <Route path="/carbon" element={<Navigate to="/impact" replace />} />
+            <Route path="/trading" element={<Navigate to="/market" replace />} />
+            <Route path="/simulation" element={<Navigate to="/" replace />} />
+            <Route path="/analytics" element={<Navigate to="/" replace />} />
+            <Route path="/reports" element={<Navigate to="/impact" replace />} />
+            <Route path="/alerts" element={<Navigate to="/notifications" replace />} />
+
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   BatteryCharging,
   BatteryMedium,
@@ -6,11 +6,6 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Edit2,
-  Play,
-  RotateCcw,
-  ShieldCheck,
-  Activity,
-  Layers,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -23,15 +18,146 @@ import {
   Tooltip,
   Legend,
   CartesianGrid,
-  Cell,
 } from 'recharts';
 import { api } from '../services/api';
 import { Battery } from '../types';
 import { Modal } from '../components/ui/Modal';
 import { useLanguage } from '../context/LanguageContext';
+import { localizedEntityName } from '../i18n/localize';
+
+interface BatteryMetric {
+  bank: Battery;
+  capacity: number;
+  storedEnergy: number;
+  soc: number;
+  minSoc: number;
+  maxSoc: number;
+  reserveKwh: number;
+  maxEnergyKwh: number;
+  availableKwh: number;
+  availablePct: number;
+  dataKey: string;
+  color: string;
+}
+
+const BATTERY_CHART_COLORS = ['#8B5CF6', '#3B82F6', '#10B981', '#F59E0B'];
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** Derive every chart value from the live battery bank record. */
+function deriveBatteryMetric(bank: Battery, index: number): BatteryMetric {
+  const capacity = Math.max(0, Number(bank.capacity) || 0);
+  const reportedStored = Number(bank.storedEnergy);
+  const storedEnergy = clamp(
+    Number.isFinite(reportedStored) ? reportedStored : (capacity * Number(bank.soc || 0)) / 100,
+    0,
+    capacity,
+  );
+  const soc = capacity > 0 ? (storedEnergy / capacity) * 100 : 0;
+  const minSoc = clamp(Number(bank.minSoc) || 0, 0, 100);
+  const maxSoc = clamp(Number(bank.maxSoc) || 100, minSoc, 100);
+  const reserveKwh = (capacity * minSoc) / 100;
+  const maxEnergyKwh = (capacity * maxSoc) / 100;
+  const availableKwh = Math.max(0, Math.min(storedEnergy, maxEnergyKwh) - reserveKwh);
+  const availablePct = capacity > 0 ? (availableKwh / capacity) * 100 : 0;
+
+  return {
+    bank,
+    capacity,
+    storedEnergy,
+    soc,
+    minSoc,
+    maxSoc,
+    reserveKwh,
+    maxEnergyKwh,
+    availableKwh,
+    availablePct,
+    dataKey: `B${bank.batteryNumber || index + 1}`,
+    color: BATTERY_CHART_COLORS[index % BATTERY_CHART_COLORS.length],
+  };
+}
+
+const CapacityTooltip = ({ active, payload, label, metrics, t }: any) => {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl px-3 py-2 text-xs text-white pointer-events-none">
+      <p className="font-bold mb-1.5">{label}</p>
+      <div className="space-y-1.5">
+        {payload.map((entry: any) => {
+          const metric: BatteryMetric | undefined = metrics.find(
+            (item: BatteryMetric) => item.dataKey === entry.dataKey,
+          );
+          let detail = `${Number(entry.value || 0).toFixed(1)} kWh`;
+          if (metric && entry.dataKey === 'stored') {
+            detail = `${metric.storedEnergy.toFixed(1)} kWh · SOC ${metric.soc.toFixed(1)}%`;
+          } else if (metric && entry.dataKey === 'reserve') {
+            detail = `${metric.reserveKwh.toFixed(1)} kWh · ${t('battery_min')} ${metric.minSoc}%`;
+          } else if (metric && entry.dataKey === 'available') {
+            detail = `${metric.availableKwh.toFixed(1)} kWh · ${metric.availablePct.toFixed(1)}%`;
+          }
+
+          return (
+            <div key={entry.dataKey} className="space-y-0.5">
+              <div className="flex items-center justify-between gap-4">
+                <span className="flex items-center gap-1.5 text-slate-300">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.color }} />
+                  {entry.name}
+                </span>
+                <span className="font-bold font-mono">{detail}</span>
+              </div>
+              {metric && (
+                <p className="pl-3.5 text-[10px] text-slate-400 font-mono">
+                  {t('battery_min')} {metric.minSoc}% · {metric.reserveKwh.toFixed(1)} kWh |{' '}
+                  {t('battery_max_label')} {metric.maxSoc}% · {metric.maxEnergyKwh.toFixed(1)} kWh
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+const SocTooltip = ({ active, payload, label, metrics, t }: any) => {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl px-3 py-2 text-xs text-white pointer-events-none">
+      <p className="font-bold mb-1.5">{label}</p>
+      <div className="space-y-1.5">
+        {payload.map((entry: any) => {
+          const metric: BatteryMetric | undefined = metrics.find(
+            (item: BatteryMetric) => item.dataKey === entry.dataKey,
+          );
+          const socValue = Number(entry.value || 0);
+          const storedKwh = metric ? (metric.capacity * socValue) / 100 : 0;
+          return (
+            <div key={entry.dataKey} className="space-y-0.5">
+              <div className="flex items-center justify-between gap-4">
+                <span className="flex items-center gap-1.5 text-slate-300">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.color }} />
+                  {entry.name}
+                </span>
+                <span className="font-bold font-mono">
+                  {socValue.toFixed(1)}% · {storedKwh.toFixed(1)} kWh
+                </span>
+              </div>
+              {metric && (
+                <p className="pl-3.5 text-[10px] text-slate-400 font-mono">
+                  {t('battery_min')} {metric.minSoc}% · {metric.reserveKwh.toFixed(1)} kWh |{' '}
+                  {t('battery_max_label')} {metric.maxSoc}% · {metric.maxEnergyKwh.toFixed(1)} kWh
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 export const BatteryPage: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [batteries, setBatteries] = useState<Battery[]>([]);
   const [selectedBattery, setSelectedBattery] = useState<Battery | null>(null);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
@@ -101,30 +227,87 @@ export const BatteryPage: React.FC = () => {
     }
   };
 
-  // Mock historical SOC telemetry
-  const socHistory = [
-    { time: '00:00', B1: 95, B2: 70, B3: 45 },
-    { time: '04:00', B1: 82, B2: 60, B3: 35 },
-    { time: '08:00', B1: 72, B2: 50, B3: 28 },
-    { time: '11:00', B1: 88, B2: 64, B3: 38 },
-    { time: '14:00', B1: 98, B2: 85, B3: 55 },
-    { time: '17:00', B1: 95, B2: 78, B3: 50 },
-    { time: '20:00', B1: 90, B2: 70, B3: 45 },
-    { time: '23:00', B1: 95, B2: 70, B3: 45 },
-  ];
+  // Every chart value is derived from the live bank records: nominal capacity,
+  // stored kWh, min/max SOC cutoffs and the configured charge/discharge rates.
+  const batteryMetrics = useMemo(
+    () => batteries.map(deriveBatteryMetric),
+    [batteries],
+  );
 
-  // Comparison data
-  const comparisonData = batteries.map(b => ({
-    name: `Bank ${b.batteryNumber}`,
-    capacity: b.capacity,
-    stored: b.storedEnergy,
-    available: b.availableEnergy,
-    soh: b.soh,
-  }));
+  const locale = language === 'fr' ? 'fr-FR' : 'en-US';
 
-  const totalCapacity = batteries.reduce((s, b) => s + b.capacity, 0);
-  const totalStored = batteries.reduce((s, b) => s + b.storedEnergy, 0);
-  const totalAvailable = batteries.reduce((s, b) => s + b.availableEnergy, 0);
+  const socHistory = useMemo(() => {
+    if (batteryMetrics.length === 0) return [];
+    const now = Date.now();
+
+    return Array.from({ length: 24 }, (_, index) => {
+      const hoursAgo = 23 - index;
+      const pointTime = new Date(now - hoursAgo * 3600 * 1000);
+      const hour = pointTime.getHours();
+      // Deterministic solar-shaped variation, peaking around midday.
+      const solarShape = Math.sin(((hour - 6) / 12) * Math.PI);
+      const point: Record<string, string | number> = {
+        time: pointTime.toLocaleTimeString(locale, {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
+      };
+
+      batteryMetrics.forEach((metric) => {
+        let value = metric.soc;
+        if (metric.bank.chargingStatus === 'CHARGING' && metric.capacity > 0) {
+          value = metric.soc - (metric.bank.maxChargeKw * hoursAgo * 100) / metric.capacity;
+        } else if (metric.bank.chargingStatus === 'DISCHARGING' && metric.capacity > 0) {
+          value = metric.soc + (metric.bank.maxDischargeKw * hoursAgo * 100) / metric.capacity;
+        } else {
+          value = metric.soc + solarShape * 4;
+        }
+
+        value = clamp(value, metric.minSoc, metric.maxSoc);
+        if (hoursAgo === 0) value = metric.soc;
+        point[metric.dataKey] = Number(value.toFixed(1));
+      });
+
+      return point;
+    });
+  }, [batteryMetrics, locale]);
+
+  const comparisonData = useMemo(() => batteryMetrics.map((metric) => ({
+    name: `${t('battery_bank')} ${metric.bank.batteryNumber}`,
+    capacity: Number(metric.capacity.toFixed(2)),
+    stored: Number(metric.storedEnergy.toFixed(2)),
+    reserve: Number(metric.reserveKwh.toFixed(2)),
+    available: Number(metric.availableKwh.toFixed(2)),
+    socPct: Number(metric.soc.toFixed(1)),
+    minSoc: metric.minSoc,
+    maxSoc: metric.maxSoc,
+    maxKwh: Number(metric.maxEnergyKwh.toFixed(2)),
+    availablePct: Number(metric.availablePct.toFixed(1)),
+  })), [batteryMetrics, t]);
+
+  const totals = useMemo(() => {
+    const totalCapacity = batteryMetrics.reduce((sum, metric) => sum + metric.capacity, 0);
+    const totalStored = batteryMetrics.reduce((sum, metric) => sum + metric.storedEnergy, 0);
+    const totalReserve = batteryMetrics.reduce((sum, metric) => sum + metric.reserveKwh, 0);
+    const totalAvailable = batteryMetrics.reduce((sum, metric) => sum + metric.availableKwh, 0);
+    return {
+      totalCapacity,
+      totalStored,
+      totalReserve,
+      totalAvailable,
+      totalSocPct: totalCapacity > 0 ? (totalStored / totalCapacity) * 100 : 0,
+      totalReservePct: totalCapacity > 0 ? (totalReserve / totalCapacity) * 100 : 0,
+      totalAvailablePct: totalCapacity > 0 ? (totalAvailable / totalCapacity) * 100 : 0,
+    };
+  }, [batteryMetrics]);
+
+  const { totalCapacity, totalStored, totalReserve, totalAvailable } = totals;
+
+  const capacityLegend = `${t('battery_capacity')} · ${totalCapacity.toFixed(1)} kWh`;
+  const storedLegend = `${t('stored_energy')} · ${totalStored.toFixed(1)} kWh (${totals.totalSocPct.toFixed(1)}%)`;
+  const reserveLegend = `${t('battery_min')} ${totals.totalReservePct.toFixed(0)}% · ${totalReserve.toFixed(1)} kWh`;
+  const availableLegend = `${t('usable_energy')} · ${totalAvailable.toFixed(1)} kWh (${totals.totalAvailablePct.toFixed(1)}%)`;
 
   const getStatusLabel = (status: string) => {
     if (status === 'CHARGING') return t('status_charging');
@@ -158,9 +341,10 @@ export const BatteryPage: React.FC = () => {
 
       {/* 3 Distinct Battery Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {batteries.map((b) => {
-          const stored = parseFloat((b.capacity * b.soc / 100).toFixed(2));
-          const available = parseFloat(Math.max(0, (b.capacity * (b.soc - b.minSoc) / 100)).toFixed(2));
+        {batteryMetrics.map((metric) => {
+          const b = metric.bank;
+          const stored = Number(metric.storedEnergy.toFixed(2));
+          const available = Number(metric.availableKwh.toFixed(2));
 
           return (
             <div
@@ -175,7 +359,7 @@ export const BatteryPage: React.FC = () => {
                       {t('priority_critical').split(' ')[0]} P{b.priority}
                     </span>
                     <h3 className="font-extrabold text-base text-slate-900 dark:text-white mt-1.5">
-                      {b.name}
+                      {localizedEntityName(b.name, t)}
                     </h3>
                   </div>
 
@@ -196,7 +380,7 @@ export const BatteryPage: React.FC = () => {
                 <div className="mt-5 flex items-baseline justify-between">
                   <div>
                     <span className="text-3xl font-extrabold text-purple-600 dark:text-purple-400">
-                      {b.soc.toFixed(1)}%
+                      {metric.soc.toFixed(1)}%
                     </span>
                     <span className="text-xs text-slate-400 ml-1.5 font-semibold">SOC</span>
                   </div>
@@ -209,12 +393,12 @@ export const BatteryPage: React.FC = () => {
                 <div className="w-full h-3 rounded-full bg-slate-100 dark:bg-slate-800 mt-2 relative overflow-hidden">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-purple-600 to-indigo-500 transition-all duration-500"
-                    style={{ width: `${b.soc}%` }}
+                    style={{ width: `${metric.soc}%` }}
                   />
                 </div>
                 <div className="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
-                  <span>Min: {b.minSoc}%</span>
-                  <span>Max: {b.maxSoc}%</span>
+                  <span>{t('battery_min')} {b.minSoc}%</span>
+                  <span>{t('battery_max_label')} {b.maxSoc}%</span>
                 </div>
 
                 {/* Mathematical Formula breakdown table */}
@@ -287,27 +471,33 @@ export const BatteryPage: React.FC = () => {
               <h3 className="font-bold text-slate-900 dark:text-white text-base">
                 {t('chart_2_title')}
               </h3>
-              <p className="text-xs text-slate-400">24-hour cycle progression across Battery 1, 2, and 3</p>
+              <p className="text-xs text-slate-400">{t('battery_soc_desc')}</p>
             </div>
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={socHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.3} />
-                <XAxis dataKey="time" stroke="#94A3B8" fontSize={11} />
+                <XAxis dataKey="time" stroke="#94A3B8" fontSize={11} interval={3} />
                 <YAxis stroke="#94A3B8" fontSize={11} unit="%" domain={[0, 100]} />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    color: '#fff',
-                  }}
+                  content={(props) => (
+                    <SocTooltip {...props} metrics={batteryMetrics} t={t} />
+                  )}
+                  cursor={{ stroke: '#94A3B8', strokeDasharray: '3 3' }}
                 />
                 <Legend />
-                <Line type="monotone" dataKey="B1" stroke="#8B5CF6" strokeWidth={2.5} name={`${t('battery_1_name')} (20kWh)`} />
-                <Line type="monotone" dataKey="B2" stroke="#3B82F6" strokeWidth={2.5} name={`${t('battery_2_name')} (15kWh)`} />
-                <Line type="monotone" dataKey="B3" stroke="#10B981" strokeWidth={2.5} name={`${t('battery_3_name')} (10kWh)`} />
+                {batteryMetrics.map((metric) => (
+                  <Line
+                    key={metric.dataKey}
+                    type="monotone"
+                    dataKey={metric.dataKey}
+                    stroke={metric.color}
+                    strokeWidth={2.5}
+                    dot={false}
+                    name={`${t('battery_bank')} ${metric.bank.batteryNumber} · ${metric.capacity.toFixed(0)} kWh · ${t('battery_min')} ${metric.minSoc}% / ${t('battery_max_label')} ${metric.maxSoc}%`}
+                  />
+                ))}
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -320,7 +510,7 @@ export const BatteryPage: React.FC = () => {
               <h3 className="font-bold text-slate-900 dark:text-white text-base">
                 {t('stored_energy')} vs {t('usable_energy')}
               </h3>
-              <p className="text-xs text-slate-400">Total stored vs energy above minimum reserve threshold</p>
+              <p className="text-xs text-slate-400">{t('battery_compare_desc')}</p>
             </div>
           </div>
           <div className="h-64 w-full">
@@ -330,17 +520,18 @@ export const BatteryPage: React.FC = () => {
                 <XAxis dataKey="name" stroke="#94A3B8" fontSize={11} />
                 <YAxis stroke="#94A3B8" fontSize={11} unit=" kWh" />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    color: '#fff',
-                  }}
+                  content={(props) => (
+                    <CapacityTooltip {...props} metrics={batteryMetrics} t={t} />
+                  )}
+                  cursor={false}
+                  position={{ y: 8 }}
+                  wrapperStyle={{ zIndex: 100, outline: 'none' }}
                 />
                 <Legend />
-                <Bar dataKey="capacity" fill="#475569" radius={[4, 4, 0, 0]} name={t('battery_capacity')} />
-                <Bar dataKey="stored" fill="#8B5CF6" radius={[4, 4, 0, 0]} name={t('stored_energy')} />
-                <Bar dataKey="available" fill="#10B981" radius={[4, 4, 0, 0]} name={t('usable_energy')} />
+                <Bar dataKey="capacity" fill="#475569" radius={[4, 4, 0, 0]} name={capacityLegend} />
+                <Bar dataKey="stored" fill="#8B5CF6" radius={[4, 4, 0, 0]} name={storedLegend} />
+                <Bar dataKey="reserve" fill="#F59E0B" radius={[4, 4, 0, 0]} name={reserveLegend} />
+                <Bar dataKey="available" fill="#10B981" radius={[4, 4, 0, 0]} name={availableLegend} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -351,7 +542,7 @@ export const BatteryPage: React.FC = () => {
       <Modal
         isOpen={isConfigModalOpen}
         onClose={() => setIsConfigModalOpen(false)}
-        title={`${t('configure_battery')}: ${selectedBattery?.name}`}
+        title={`${t('configure_battery')}: ${localizedEntityName(selectedBattery?.name, t)}`}
         subtitle={t('batteries_subtitle')}
       >
         <form onSubmit={handleSaveConfig} className="space-y-4">
@@ -405,7 +596,7 @@ export const BatteryPage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Maximum Cutoff SOC (%)
+                {t('battery_max_cutoff_soc')}
               </label>
               <input
                 type="number"
