@@ -12,6 +12,7 @@ import {
   WeatherStatus,
   ZoneBoost,
   ZoneNumber,
+  LivePowerState,
 } from '../types';
 
 const API_BASE = '/api';
@@ -27,6 +28,7 @@ export const api = {
       timestamp: string;
       kpis: SystemKPIs;
       simulationTick: any;
+      powerState: LivePowerState;
       settings: SystemSettings;
       blackout: {
         active: boolean;
@@ -369,6 +371,23 @@ export const api = {
     const res = await fetch(`${API_BASE}/zone/boost`, { method: 'DELETE' });
     if (!res.ok) throw new Error('Failed to clear temporary zone boost');
     return res.json() as Promise<{ zoneBoost: null }>;
+  },
+
+  // Non-destructive override used to reconnect an automatically shed zone.
+  setZoneOverride: async (zoneNumber: ZoneNumber, active: boolean) => {
+    const res = await fetch(`${API_BASE}/zone/${zoneNumber}/override`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active }),
+    });
+    if (!res.ok) throw new Error('Failed to update live zone override');
+    return res.json() as Promise<{ zoneNumber: number; active: boolean }>;
+  },
+
+  clearZoneOverride: async (zoneNumber: ZoneNumber) => {
+    const res = await fetch(`${API_BASE}/zone/${zoneNumber}/override`, { method: 'DELETE' });
+    if (!res.ok) throw new Error('Failed to clear live zone override');
+    return res.json() as Promise<{ zoneNumber: number; active: boolean }>;
   },
 
   // AI clean-energy news agent. refresh=true forces a live RSS + Groq refresh

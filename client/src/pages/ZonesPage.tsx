@@ -33,8 +33,16 @@ import { localizedEntityName } from '../i18n/localize';
 
 export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useLanguage();
-  const { shedZones, zoneBoost, survival, enableZoneBoost, cancelZoneBoost } = useSystem();
-  const [zones, setZones] = useState<Zone[]>([]);
+  const {
+    zones,
+    zonePowerState,
+    zoneBoost,
+    survival,
+    enableZoneBoost,
+    cancelZoneBoost,
+    overrideZoneActive,
+    refreshSystem,
+  } = useSystem();
   const [appliances, setAppliances] = useState<Appliance[]>([]);
   const [selectedZone, setSelectedZone] = useState<Zone | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -47,43 +55,37 @@ export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }
   const [editDefaultConsumption, setEditDefaultConsumption] = useState<number>(5);
   const [editMaxLimit, setEditMaxLimit] = useState<number>(8);
 
-  const fetchZones = async () => {
-    try {
-      const [zRes, aRes] = await Promise.all([api.getZones(), api.getAppliances()]);
-      setZones(zRes);
-      setAppliances(aRes);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
   useEffect(() => {
-    fetchZones();
+    api.getAppliances()
+      .then(setAppliances)
+      .catch((err) => console.error(err));
   }, []);
 
-  // Live island-mode and boost overrides are visual only; the editable zone
-  // records fetched from the API remain unchanged.
-  const displayZones: Zone[] = zones.map((zone) => {
-    const boosted = zoneBoost?.active && zoneBoost.zoneNumber === zone.zoneNumber;
-    const shed = shedZones.includes(zone.zoneNumber) && !boosted;
-    if (shed) {
-      return { ...zone, currentConsumption: 0, isConnected: false, reductionPercent: 100 };
-    }
-    if (boosted) {
-      return { ...zone, currentConsumption: Number((zone.currentConsumption * 1.25).toFixed(2)) };
-    }
-    return zone;
-  });
+  // SystemContext is the single source of truth: these are the reconciled live
+  // zone states, not a second local copy of the operator records.
+  const displayZones: Zone[] = zones;
+  const powerFor = (zoneNumber: number) =>
+    zonePowerState.find((state) => state.zoneNumber === zoneNumber);
 
-  const totalLoad = displayZones.reduce((sum, z) => sum + (z.isConnected ? z.currentConsumption : 0), 0);
+  const totalLoad = displayZones.reduce(
+    (sum, zone) => sum + (zone.isConnected ? zone.currentConsumption : 0),
+    0,
+  );
 
   const handleToggleConnection = async (displayZone: Zone) => {
-    const zone = zones.find((item) => item.id === displayZone.id) ?? displayZone;
+    const state = powerFor(displayZone.zoneNumber);
     try {
-      const updated = await api.updateZone(zone.id, {
-        isConnected: !zone.isConnected,
+      if (state?.shed) {
+        // Auto/island shedding is overridden live; the saved record is untouched.
+        await overrideZoneActive(displayZone.zoneNumber as ZoneNumber, true);
+        return;
+      }
+      const savedConnected = state?.savedConnected ?? displayZone.isConnected;
+      const updated = await api.updateZone(displayZone.id, {
+        isConnected: !savedConnected,
       });
-      setZones(prev => prev.map(z => z.id === zone.id ? updated : z));
+      await refreshSystem();
+      void updated;
     } catch (err) {
       console.error(err);
     }
@@ -103,14 +105,14 @@ export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }
     e.preventDefault();
     if (!selectedZone) return;
     try {
-      const updated = await api.updateZone(selectedZone.id, {
+      await api.updateZone(selectedZone.id, {
         name: editName,
         priority: editPriority as any,
         priorityLevel: Number(editPriorityLevel),
         defaultConsumption: Number(editDefaultConsumption),
         maxLimit: Number(editMaxLimit),
       });
-      setZones(prev => prev.map(z => z.id === selectedZone.id ? updated : z));
+      await refreshSystem();
       setIsEditModalOpen(false);
     } catch (err) {
       console.error(err);
@@ -196,11 +198,15 @@ export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {displayZones.map((zone) => {
           const zoneAppliances = appliances.filter(a => a.zoneId === zone.id);
+          const state = powerFor(zone.zoneNumber);
+          const shedReason = state?.shedReason ?? (zone.isConnected ? null : 'MANUAL');
+          const isShed = Boolean(state?.shed ?? !zone.isConnected);
+          const nominalKw = state?.nominalKw ?? zone.nominalConsumptionKw ?? zone.currentConsumption;
           const percentOfTotal = totalLoad > 0 && zone.isConnected
             ? ((zone.currentConsumption / totalLoad) * 100).toFixed(1)
             : '0.0';
           const boostActiveHere = Boolean(
-            zoneBoost?.active && zoneBoost.zoneNumber === zone.zoneNumber,
+            state?.boosted ?? (zoneBoost?.active && zoneBoost.zoneNumber === zone.zoneNumber),
           );
 
           return (
@@ -245,15 +251,22 @@ export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }
                   {localizedEntityName(zone.name, t)}
                 </h3>
 
-                {/* Consumption Figure */}
-                <div className="mt-4 flex items-baseline justify-between">
-                  <div>
-                    <span className="text-2xl font-extrabold text-slate-900 dark:text-white">
-                      {zone.isConnected ? zone.currentConsumption : 0}
-                    </span>
-                    <span className="text-sm font-semibold text-slate-400 ml-1">kW</span>
+                {/* Consumption Figure — active draw only; shed zones show 0.0 kW */}
+                <div className="mt-4 flex items-baseline justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-baseline gap-1">
+                      <span className={`text-2xl font-extrabold ${isShed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'}`}>
+                        {zone.isConnected ? zone.currentConsumption.toFixed(1) : '0.0'}
+                      </span>
+                      <span className="text-sm font-semibold text-slate-400">kW</span>
+                    </div>
+                    {isShed && (
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        {t('zone_nominal_load', { kw: nominalKw.toFixed(1) })}
+                      </span>
+                    )}
                   </div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                  <span className="flex-shrink-0 text-xs text-slate-500 dark:text-slate-400 font-mono">
                     {t('zone_power_limit')}: {zone.maxLimit} kW
                   </span>
                 </div>
@@ -271,9 +284,13 @@ export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }
                     <span className="text-xs font-semibold px-2 py-0.5 rounded bg-amber-500/10 text-amber-500">
                       -{zone.reductionPercent}%
                     </span>
-                  ) : !zone.isConnected ? (
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded bg-rose-500/10 text-rose-500">
-                      {t('status_shed')}
+                  ) : isShed ? (
+                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-rose-500/10 text-rose-500 border border-rose-500/30">
+                      {shedReason === 'AUTOMATIC'
+                        ? t('zone_shed_auto')
+                        : shedReason === 'BLACKOUT'
+                          ? t('zone_shed_blackout')
+                          : t('zone_shed_manual')}
                     </span>
                   ) : (
                     <span className="text-xs text-slate-400 font-medium">
@@ -329,7 +346,11 @@ export const ZonesPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }
                   >
                     <Power className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">
-                      {zone.isConnected ? t('disconnect') : t('reconnect')}
+                      {isShed
+                        ? t('zone_override_reconnect')
+                        : zone.isConnected
+                          ? t('disconnect')
+                          : t('reconnect')}
                     </span>
                   </button>
 

@@ -45,54 +45,54 @@ function MainLayout() {
       {/* Top Navigation */}
       <Header sidebarCollapsed={sidebarCollapsed} />
 
-      {/* Global emergency banner (island mode or <4 h Zone 1 autonomy) */}
-      <EmergencyBanner
-        sidebarCollapsed={sidebarCollapsed}
-        reason={showEmergencyBanner ? emergencyReason : null}
-        zone1Hours={survival?.zone1OnlyHours ?? null}
-        onDismiss={() => setDismissedEmergency(emergencyReason)}
-      />
-
-      {/* Main Page Content */}
-      <main
-        className={`transition-all duration-300 ease-in-out px-6 sm:px-8 pb-12 ${
-          showEmergencyBanner ? 'pt-32' : 'pt-20'
-        } ${sidebarCollapsed ? 'ml-20' : 'ml-64'}`}
+      {/* Banner and page content share one normal-flow column so the alert can
+          never overlap the first card or the Zones tab switcher. */}
+      <div
+        className={`pt-16 transition-all duration-300 ease-in-out ${sidebarCollapsed ? 'ml-20' : 'ml-64'}`}
       >
-        <div className="max-w-7xl mx-auto min-w-0">
-          <Routes>
-            {/* Seven core pages */}
-            <Route path="/" element={<OverviewPage />} />
-            <Route path="/zones" element={<ZonesHubPage />} />
-            <Route path="/batteries" element={<BatteryPage />} />
-            <Route path="/market" element={<EnergyTradingPage />} />
-            <Route path="/impact" element={<ImpactPage />} />
-            <Route path="/news" element={<NewsPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
+        <EmergencyBanner
+          reason={showEmergencyBanner ? emergencyReason : null}
+          zone1Hours={survival?.zone1OnlyHours ?? null}
+          onDismiss={() => setDismissedEmergency(emergencyReason)}
+        />
 
-            {/* Dedicated notification history/log page reached from the header bell */}
-            <Route path="/notifications" element={<AlertsPage />} />
-            <Route path="/logs" element={<AlertsPage />} />
+        {/* Main Page Content */}
+        <main className="px-6 sm:px-8 pb-12 pt-6 sm:pt-8">
+          <div className="max-w-7xl mx-auto min-w-0">
+            <Routes>
+              {/* Seven core pages */}
+              <Route path="/" element={<OverviewPage />} />
+              <Route path="/zones" element={<ZonesHubPage />} />
+              <Route path="/batteries" element={<BatteryPage />} />
+              <Route path="/market" element={<EnergyTradingPage />} />
+              <Route path="/impact" element={<ImpactPage />} />
+              <Route path="/news" element={<NewsPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
 
-            {/* Kept working, but intentionally hidden from the sidebar */}
-            <Route path="/monitoring" element={<EnergyMonitoringPage />} />
+              {/* Dedicated notification history/log page reached from the header bell */}
+              <Route path="/notifications" element={<AlertsPage />} />
+              <Route path="/logs" element={<AlertsPage />} />
 
-            {/* Redirect legacy URLs to their new merged homes */}
-            <Route path="/appliances" element={<Navigate to="/zones" replace />} />
-            <Route path="/distribution" element={<Navigate to="/zones" replace />} />
-            <Route path="/steg" element={<Navigate to="/impact" replace />} />
-            <Route path="/savings" element={<Navigate to="/impact" replace />} />
-            <Route path="/carbon" element={<Navigate to="/impact" replace />} />
-            <Route path="/trading" element={<Navigate to="/market" replace />} />
-            <Route path="/simulation" element={<Navigate to="/" replace />} />
-            <Route path="/analytics" element={<Navigate to="/" replace />} />
-            <Route path="/reports" element={<Navigate to="/impact" replace />} />
-            <Route path="/alerts" element={<Navigate to="/notifications" replace />} />
+              {/* Kept working, but intentionally hidden from the sidebar */}
+              <Route path="/monitoring" element={<EnergyMonitoringPage />} />
 
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </div>
-      </main>
+              {/* Redirect legacy URLs to their new merged homes */}
+              <Route path="/appliances" element={<Navigate to="/zones" replace />} />
+              <Route path="/distribution" element={<Navigate to="/zones" replace />} />
+              <Route path="/steg" element={<Navigate to="/impact" replace />} />
+              <Route path="/savings" element={<Navigate to="/impact" replace />} />
+              <Route path="/carbon" element={<Navigate to="/impact" replace />} />
+              <Route path="/trading" element={<Navigate to="/market" replace />} />
+              <Route path="/simulation" element={<Navigate to="/" replace />} />
+              <Route path="/analytics" element={<Navigate to="/" replace />} />
+              <Route path="/reports" element={<Navigate to="/impact" replace />} />
+              <Route path="/alerts" element={<Navigate to="/notifications" replace />} />
+
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

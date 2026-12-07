@@ -1,5 +1,11 @@
 import React from 'react';
-import { SystemKPIs, Zone, Battery as BatteryType, ZoneNumber } from '../../types';
+import {
+  SystemKPIs,
+  Zone,
+  Battery as BatteryType,
+  ZoneNumber,
+  ZonePowerState,
+} from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 
 interface EnergyFlowProps {
@@ -9,6 +15,8 @@ interface EnergyFlowProps {
   isBlackout?: boolean;
   shedZones?: number[];
   boostedZone?: ZoneNumber | null;
+  zoneStates?: ZonePowerState[];
+  batteryDischargeKw?: number;
 }
 
 export const EnergyFlowDiagram: React.FC<EnergyFlowProps> = ({
@@ -18,6 +26,8 @@ export const EnergyFlowDiagram: React.FC<EnergyFlowProps> = ({
   isBlackout = false,
   shedZones = [],
   boostedZone = null,
+  zoneStates = [],
+  batteryDischargeKw = 0,
 }) => {
   const { t } = useLanguage();
 
@@ -35,7 +45,7 @@ export const EnergyFlowDiagram: React.FC<EnergyFlowProps> = ({
   // Determine active flow directions
   const isSolarFlowing = solarKw > 0.1;
   const isCharging = netBalance > 0.2;
-  const isDischarging = netBalance < -0.2 && gridImportKw < loadKw;
+  const isDischarging = batteryDischargeKw > 0.05 || (netBalance < -0.2 && gridImportKw < loadKw);
   const isExporting = gridExportKw > 0.1;
   const isImporting = gridImportKw > 0.1;
 
@@ -45,6 +55,9 @@ export const EnergyFlowDiagram: React.FC<EnergyFlowProps> = ({
     { key: 'flow_battery_3', soc: b3Soc, y: 305 },
   ];
 
+  const stateFor = (zoneNumber: number): ZonePowerState | undefined =>
+    zoneStates.find((state) => state.zoneNumber === zoneNumber);
+
   const boostedValue = (zoneNumber: ZoneNumber, fallback: number): number => {
     const raw = zones[zoneNumber - 1]?.currentConsumption || fallback;
     return boostedZone === zoneNumber ? Number((raw * 1.25).toFixed(1)) : raw;
@@ -53,30 +66,40 @@ export const EnergyFlowDiagram: React.FC<EnergyFlowProps> = ({
   const zoneNodes = [
     {
       name: t('flow_zone_1'), priority: t('priority_critical'),
-      value: boostedValue(1, 4.8), color: '#F87171', stroke: '#EF4444',
-      y: 70, connected: true, locked: isBlackout, boosted: boostedZone === 1,
+      fallback: 4.8, color: '#F87171', stroke: '#EF4444', y: 70,
     },
     {
       name: t('flow_zone_2'), priority: t('priority_high'),
-      value: boostedValue(2, 3.6),
-      color: '#FDBA74', stroke: '#F97316', y: 160,
-      connected: !shedZones.includes(2) && zones[1]?.isConnected !== false,
-      locked: false, boosted: boostedZone === 2,
+      fallback: 3.6, color: '#FDBA74', stroke: '#F97316', y: 160,
     },
     {
       name: t('flow_zone_3'), priority: t('priority_medium'),
-      value: boostedValue(3, 5.2),
-      color: '#93C5FD', stroke: '#3B82F6', y: 260,
-      connected: !shedZones.includes(3) && zones[2]?.isConnected !== false,
-      locked: false, boosted: boostedZone === 3,
+      fallback: 5.2, color: '#93C5FD', stroke: '#3B82F6', y: 260,
     },
     {
       name: t('flow_zone_4'), priority: t('priority_low'),
-      value: boostedValue(4, 2.4), color: '#6EE7B7', stroke: '#10B981',
-      y: 350, connected: !shedZones.includes(4) && zones[3]?.isConnected !== false,
-      locked: false, boosted: boostedZone === 4,
+      fallback: 2.4, color: '#6EE7B7', stroke: '#10B981', y: 350,
     },
-  ];
+  ].map((node, index) => {
+    const zoneNumber = (index + 1) as ZoneNumber;
+    const state = stateFor(zoneNumber);
+    const active = state
+      ? state.active
+      : !shedZones.includes(zoneNumber) && zones[index]?.isConnected !== false;
+    const value = state
+      ? state.activeKw
+      : boostedValue(zoneNumber, node.fallback);
+    return {
+      ...node,
+      zoneNumber,
+      value,
+      active,
+      connected: active,
+      locked: isBlackout && zoneNumber === 1,
+      boosted: state?.boosted ?? boostedZone === zoneNumber,
+      shedReason: state?.shedReason ?? null,
+    };
+  });
 
   return (
     <div className="relative w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 overflow-hidden shadow-2xl">
@@ -203,7 +226,11 @@ export const EnergyFlowDiagram: React.FC<EnergyFlowProps> = ({
           <g transform="translate(340, 218)">
             <rect x="-50" y="-12" width="100" height="24" rx="6" fill="#1E293B" stroke="#A855F7" strokeWidth="1" />
             <text x="0" y="4" textAnchor="middle" fill="#C084FC" fontSize="11" fontWeight="bold">
-              {isCharging ? `+${Math.min(6, netBalance).toFixed(1)} kW` : isDischarging ? `-${Math.min(6, Math.abs(netBalance)).toFixed(1)} kW` : '0.0 kW'}
+              {isCharging
+                ? `+${Math.min(6, netBalance).toFixed(1)} kW`
+                : isDischarging
+                  ? `-${Math.min(6, batteryDischargeKw || Math.abs(netBalance)).toFixed(1)} kW`
+                  : '0.0 kW'}
             </text>
           </g>
           <g transform="translate(660, 218)">
@@ -245,18 +272,43 @@ export const EnergyFlowDiagram: React.FC<EnergyFlowProps> = ({
             </g>
           ))}
 
-          {/* Zone nodes */}
+          {/* Zone nodes — shed zones are dimmed with no animated feeder */}
           {zoneNodes.map((zone, index) => (
-            <g key={index} transform={`translate(780, ${zone.y})`}>
-              <rect width="190" height="60" rx="10" fill="#172A45" stroke={zone.stroke} strokeWidth="1.5" />
-              <text x="95" y="25" textAnchor="middle" fill={zone.color} fontSize="11" fontWeight="bold">
+            <g
+              key={index}
+              transform={`translate(780, ${zone.y})`}
+              opacity={zone.active ? 1 : 0.4}
+            >
+              <rect
+                width="190"
+                height="60"
+                rx="10"
+                fill={zone.active ? '#172A45' : '#111827'}
+                stroke={zone.active ? zone.stroke : '#475569'}
+                strokeWidth="1.5"
+              />
+              <text
+                x="95"
+                y="25"
+                textAnchor="middle"
+                fill={zone.active ? zone.color : '#64748B'}
+                fontSize="11"
+                fontWeight="bold"
+              >
                 {zone.name} · {zone.priority}
               </text>
-              <text x="95" y="45" textAnchor="middle" fill="#FFFFFF" fontSize="13" fontWeight="extrabold">
+              <text
+                x="95"
+                y="45"
+                textAnchor="middle"
+                fill={zone.active ? '#FFFFFF' : '#94A3B8'}
+                fontSize="13"
+                fontWeight="extrabold"
+              >
                 {zone.locked
                   ? t('blackout_locked_on')
-                  : !zone.connected
-                    ? t('flow_shed')
+                  : !zone.active
+                    ? t('flow_shed_power')
                     : zone.boosted
                       ? `${zone.value} kW ⚡`
                       : `${zone.value} kW`}

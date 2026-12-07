@@ -22,8 +22,35 @@ let weatherCheckedAt: string | null = null;
 let blackoutActive = false;
 let blackoutStartedAt: string | null = null;
 type ZoneNumber = 1 | 2 | 3 | 4;
+type ZoneShedReason = 'AUTOMATIC' | 'BLACKOUT' | 'MANUAL' | null;
+
+interface ZonePowerState {
+  zoneNumber: number;
+  savedConnected: boolean;
+  active: boolean;
+  shed: boolean;
+  shedReason: ZoneShedReason;
+  nominalKw: number;
+  requestedKw: number;
+  activeKw: number;
+  boosted: boolean;
+}
+
+interface PowerBalanceState {
+  solarKw: number;
+  batteryDischargeKw: number;
+  gridImportKw: number;
+  gridExportKw: number;
+  gridImportCapKw: number | null;
+  availableSupplyKw: number;
+  activeLoadKw: number;
+  requestedLoadKw: number;
+  balanced: boolean;
+}
 
 let zoneBoost: { zoneNumber: ZoneNumber; expiresAt: number } | null = null;
+/** Operator-requested live reconnects; persisted zone records stay untouched. */
+const forcedZoneActive = new Map<number, boolean>();
 
 /** Zone 4 is shed at t0; Zone 3 follows after 8 seconds so staging is visible. */
 const BLACKOUT_STAGE2_DELAY_MS = 8000;
@@ -45,6 +72,169 @@ function shedZonesForStage(stage: 0 | 1 | 2): number[] {
   if (stage === 2) return [3, 4];
   if (stage === 1) return [4];
   return [];
+}
+
+/** STEG import ceiling used by the constrained automatic dispatch scenario. */
+const GRID_IMPORT_CAP_KW = 5;
+const POWER_EPSILON = 0.05;
+
+const round2 = (value: number): number => parseFloat(Number(value).toFixed(2));
+
+/** Same clear-sky envelope as the engine, used only for the live balance view. */
+function currentSolarKw(now: Date = new Date()): number {
+  const hour = now.getHours() + now.getMinutes() / 60;
+  if (hour < 6 || hour > 18.5) return 0;
+  return round2(16.5 * Math.sin(((hour - 6) / 12.5) * Math.PI));
+}
+
+interface LiveDispatchInput {
+  mode: 'AUTOMATIC' | 'MANUAL' | 'ECO';
+  zones: Array<{ zoneNumber: number; currentConsumption: number; isConnected: boolean }>;
+  batteries: Array<{ capacity: number; soc: number; minSoc: number; maxDischargeKw: number }>;
+  effectiveReservePct: number;
+  blackoutActive: boolean;
+  blackoutStage: 0 | 1 | 2;
+  boost: ZoneBoostState | null;
+  sellingEnabled: boolean;
+  now?: Date;
+}
+
+/**
+ * Derives the single live zone-power view from saved records plus non-destructive
+ * overrides. The core engine math and persisted operator settings are untouched.
+ */
+function buildLivePowerState(input: LiveDispatchInput): {
+  zones: ZonePowerState[];
+  balance: PowerBalanceState;
+} {
+  const solarKw = currentSolarKw(input.now ?? new Date());
+  const batteryDischargeCapacityKw = round2(input.batteries.reduce((sum, battery) => {
+    // Island mode is an emergency: the critical load may draw below the normal
+    // reserve. Normal dispatch always protects the configured reserve.
+    const bankReserve = input.blackoutActive
+      ? 0
+      : Math.max(Number(battery.minSoc ?? 20), input.effectiveReservePct);
+    const availableKwh = Math.max(
+      0,
+      (Number(battery.capacity ?? 0) * (Number(battery.soc ?? 0) - bankReserve)) / 100,
+    );
+    const bankDischargeKw = input.blackoutActive
+      ? Number(battery.maxDischargeKw ?? 0)
+      : Math.min(Number(battery.maxDischargeKw ?? 0), availableKwh * 2);
+    return sum + Math.max(0, bankDischargeKw);
+  }, 0));
+
+  const gridCapKw = input.blackoutActive
+    ? 0
+    : input.mode === 'MANUAL'
+      ? null
+      : GRID_IMPORT_CAP_KW;
+  const availableSupplyKw = round2(
+    solarKw + batteryDischargeCapacityKw + (gridCapKw ?? 0),
+  );
+  const stageShedZones = shedZonesForStage(input.blackoutStage);
+
+  const states: ZonePowerState[] = input.zones.map((zone) => {
+    const nominalKw = round2(Number(zone.currentConsumption) || 0);
+    const boosted = input.boost?.zoneNumber === zone.zoneNumber;
+    const requestedKw = boosted ? round2(nominalKw * 1.25) : nominalKw;
+    const savedConnected = Boolean(zone.isConnected);
+    const forced = forcedZoneActive.get(zone.zoneNumber) === true;
+
+    let active = savedConnected || forced;
+    let shedReason: ZoneShedReason = active ? null : 'MANUAL';
+
+    if (
+      input.blackoutActive &&
+      zone.zoneNumber !== 1 &&
+      stageShedZones.includes(zone.zoneNumber) &&
+      !boosted &&
+      !forced
+    ) {
+      active = false;
+      shedReason = 'BLACKOUT';
+    }
+
+    return {
+      zoneNumber: zone.zoneNumber,
+      savedConnected,
+      active,
+      shed: !active,
+      shedReason,
+      nominalKw,
+      requestedKw,
+      activeKw: active ? requestedKw : 0,
+      boosted,
+    };
+  });
+
+  // Zone 1 is never shed in island mode.
+  const criticalZone = states.find((state) => state.zoneNumber === 1);
+  if (input.blackoutActive && criticalZone) {
+    criticalZone.active = true;
+    criticalZone.shed = false;
+    criticalZone.shedReason = null;
+    criticalZone.activeKw = criticalZone.requestedKw;
+  }
+
+  // Automatic EMS sheds in reverse priority order until the live load fits the
+  // available supply. Manual overrides and an active boost are protected.
+  if (input.mode === 'AUTOMATIC' && !input.blackoutActive) {
+    const activeLoad = () => round2(
+      states.reduce((sum, state) => sum + (state.active ? state.requestedKw : 0), 0),
+    );
+
+    while (activeLoad() > availableSupplyKw + POWER_EPSILON) {
+      const candidate = [4, 3, 2].find((zoneNumber) => {
+        const state = states.find((item) => item.zoneNumber === zoneNumber);
+        return Boolean(
+          state?.active
+          && forcedZoneActive.get(zoneNumber) !== true
+          && input.boost?.zoneNumber !== zoneNumber,
+        );
+      });
+      if (!candidate) break;
+      const state = states.find((item) => item.zoneNumber === candidate)!;
+      state.active = false;
+      state.shed = true;
+      state.shedReason = 'AUTOMATIC';
+      state.activeKw = 0;
+    }
+  }
+
+  const requestedLoadKw = round2(states.reduce((sum, state) => (
+    sum + (state.savedConnected || forcedZoneActive.get(state.zoneNumber) === true
+      ? state.requestedKw
+      : 0)
+  ), 0));
+  const activeLoadKw = round2(states.reduce((sum, state) => sum + state.activeKw, 0));
+  const deficitKw = round2(activeLoadKw - solarKw);
+  const batteryDischargeKw = deficitKw > 0
+    ? round2(Math.min(deficitKw, batteryDischargeCapacityKw))
+    : 0;
+  const gridImportKw = input.blackoutActive
+    ? 0
+    : round2(Math.max(0, activeLoadKw - solarKw - batteryDischargeKw));
+  const gridExportKw = !input.blackoutActive && input.sellingEnabled && solarKw > activeLoadKw
+    ? round2(solarKw - activeLoadKw)
+    : 0;
+  const balanced = gridExportKw > 0
+    || Math.abs(round2(solarKw + batteryDischargeKw + gridImportKw) - activeLoadKw) < 0.11;
+
+  return {
+    zones: states,
+    balance: {
+      solarKw,
+      batteryDischargeKw,
+      gridImportKw,
+      gridExportKw,
+      gridImportCapKw: gridCapKw,
+      availableSupplyKw,
+      activeLoadKw,
+      requestedLoadKw,
+      balanced,
+    },
+  };
 }
 
 function activeZoneBoost(): ZoneBoostState | null {
@@ -71,34 +261,82 @@ router.get('/system/status', async (req: Request, res: Response) => {
     const batteries = await prisma.battery.findMany({ orderBy: { batteryNumber: 'asc' } });
 
     const stage = currentBlackoutStage();
-    const shedZones = shedZonesForStage(stage);
     const boost = activeZoneBoost();
     const effectiveMinSocReservePct = weatherReserveOverride ?? settings?.minBatteryReservePct ?? 30;
 
-    // Live overrides only: the engine math and saved zone records stay untouched.
-    // Stage 1 sheds Zone 4 first; stage 2 then sheds Zone 3. Zone 1 is locked on.
+    const mode = (settings?.operatingMode as 'AUTOMATIC' | 'MANUAL' | 'ECO') || 'AUTOMATIC';
+    const sellingEnabled = !blackoutActive && Boolean(settings?.autoSellEnabled);
+
+    // Single live dispatch view: saved records and engine internals are untouched.
+    const live = buildLivePowerState({
+      mode,
+      zones,
+      batteries,
+      effectiveReservePct: effectiveMinSocReservePct,
+      blackoutActive,
+      blackoutStage: stage,
+      boost,
+      sellingEnabled,
+    });
+
+    // Feed the reconciled zone plan back into the engine so its decision log
+    // describes the same active/shed state that the UI renders.
     const zoneOverrides: Record<string, number | boolean> = {};
-    if (blackoutActive) {
-      zoneOverrides.zone1Active = true;
-      zoneOverrides.zone2Active = true;
-      zoneOverrides.zone3Active = !shedZones.includes(3) || boost?.zoneNumber === 3;
-      zoneOverrides.zone4Active = !shedZones.includes(4);
-    }
-    if (boost) {
-      const boostedZone = zones.find((zone) => zone.zoneNumber === boost.zoneNumber);
-      const boostedKw = Number(boostedZone?.currentConsumption) || 0;
-      zoneOverrides[`zone${boost.zoneNumber}Kw`] = parseFloat((boostedKw * 1.25).toFixed(2));
-      // A boost temporarily restores a shed zone, including Zone 4 in stage 1.
-      if (blackoutActive) zoneOverrides[`zone${boost.zoneNumber}Active`] = true;
-    }
+    live.zones.forEach((state) => {
+      zoneOverrides[`zone${state.zoneNumber}Kw`] = state.requestedKw;
+      zoneOverrides[`zone${state.zoneNumber}Active`] = state.active;
+    });
 
     const tick = engine.executeTick({
-      operatingMode: (settings?.operatingMode as any) || 'AUTOMATIC',
-      sellingEnabled: blackoutActive ? false : settings?.autoSellEnabled,
+      operatingMode: mode,
+      sellingEnabled,
       sellPriceTnd: settings?.sellPriceTnd,
       minBatteryReservePct: effectiveMinSocReservePct,
       ...(Object.keys(zoneOverrides).length ? { zoneOverrides } : {}),
     });
+
+    const systemState: 'SURPLUS' | 'BALANCED' | 'DEFICIT' | 'CRITICAL' = blackoutActive
+      ? 'CRITICAL'
+      : live.balance.gridExportKw > 0
+        ? 'SURPLUS'
+        : live.zones.some((state) => state.shed) || live.balance.gridImportKw > 0
+          ? 'DEFICIT'
+          : 'BALANCED';
+
+    const liveTick = {
+      ...tick,
+      solarProductionKw: live.balance.solarKw,
+      totalRequestedLoadKw: live.balance.requestedLoadKw,
+      totalSuppliedLoadKw: live.balance.activeLoadKw,
+      unmetDemandKw: round2(live.balance.requestedLoadKw - live.balance.activeLoadKw),
+      netPowerBalanceKw: round2(
+        live.balance.solarKw
+        + live.balance.batteryDischargeKw
+        + live.balance.gridImportKw
+        - live.balance.activeLoadKw
+        - live.balance.gridExportKw,
+      ),
+      systemState,
+      batteryNetPowerKw: -live.balance.batteryDischargeKw,
+      gridImportKw: live.balance.gridImportKw,
+      gridExportKw: live.balance.gridExportKw,
+      financialRevenueTndPerHour: blackoutActive
+        ? 0
+        : round2(live.balance.gridExportKw * (settings?.sellPriceTnd || 0.25)),
+      energyBalanceCheckOk: live.balance.balanced,
+      zones: tick.zones.map((zone) => {
+        const state = live.zones.find((item) => item.zoneNumber === zone.zoneNumber);
+        if (!state) return zone;
+        return {
+          ...zone,
+          requestedKw: state.savedConnected ? state.requestedKw : 0,
+          suppliedKw: state.activeKw,
+          isConnected: state.active,
+          reductionPercent: state.shed ? 100 : 0,
+          shedStatus: state.shed ? 'SHED' as const : 'NORMAL' as const,
+        };
+      }),
+    };
 
     // Compute aggregated KPIs
     const totalBatteryEnergy = batteries.reduce((sum, b) => sum + (b.capacity * b.soc / 100), 0);
@@ -111,44 +349,36 @@ router.get('/system/status', async (req: Request, res: Response) => {
       _sum: { energyKwh: true, totalAmountTnd: true }
     });
 
-    const activeZonesCount = blackoutActive
-      ? zones.filter((zone) => !shedZones.includes(zone.zoneNumber) || boost?.zoneNumber === zone.zoneNumber).length
-      : zones.filter((zone) => zone.isConnected).length;
+    const activeZonesCount = live.zones.filter((state) => state.active).length;
+    const liveShedZones = live.zones.filter((state) => state.shed).map((state) => state.zoneNumber);
 
     res.json({
       status: 'ONLINE',
-      mode: settings?.operatingMode || 'AUTOMATIC',
+      mode,
       timestamp: new Date(),
       kpis: {
-        solarProductionKw: tick.solarProductionKw,
-        totalConsumptionKw: tick.totalSuppliedLoadKw,
-        requestedConsumptionKw: tick.totalRequestedLoadKw,
+        solarProductionKw: live.balance.solarKw,
+        totalConsumptionKw: live.balance.activeLoadKw,
+        requestedConsumptionKw: live.balance.requestedLoadKw,
         availableBatteryEnergyKwh: parseFloat(totalBatteryEnergy.toFixed(2)),
         avgBatteryChargePct: parseFloat(avgBatteryCharge.toFixed(1)),
         activeZonesCount,
         totalZonesCount: zones.length,
         totalEnergySoldKwh: parseFloat((totalSoldAggregate._sum.energyKwh || 124.6).toFixed(2)),
         totalRevenueSoldTnd: parseFloat((totalSoldAggregate._sum.totalAmountTnd || 31.15).toFixed(3)),
-        netPowerBalanceKw: tick.netPowerBalanceKw,
-        systemState: blackoutActive ? 'CRITICAL' : tick.systemState,
-        gridImportKw: blackoutActive ? 0 : tick.gridImportKw,
-        gridExportKw: blackoutActive ? 0 : tick.gridExportKw,
+        netPowerBalanceKw: liveTick.netPowerBalanceKw,
+        systemState,
+        gridImportKw: live.balance.gridImportKw,
+        gridExportKw: live.balance.gridExportKw,
       },
-      simulationTick: blackoutActive
-        ? {
-            ...tick,
-            systemState: 'CRITICAL',
-            gridImportKw: 0,
-            gridExportKw: 0,
-            financialRevenueTndPerHour: 0,
-          }
-        : tick,
+      simulationTick: liveTick,
+      powerState: live,
       settings,
       blackout: {
         active: blackoutActive,
         startedAt: blackoutStartedAt,
         stage,
-        shedZones,
+        shedZones: liveShedZones,
         activeZonesCount,
         zoneBoost: boost,
         effectiveMinSocReservePct: parseFloat(effectiveMinSocReservePct.toFixed(1)),
@@ -284,6 +514,34 @@ router.delete('/zone/boost', async (_req: Request, res: Response) => {
   }
 });
 
+// Live operator override for an automatically shed zone. Saved records stay intact.
+router.put('/zone/:zoneNumber/override', async (req: Request, res: Response) => {
+  try {
+    const zoneNumber = Number(req.params.zoneNumber);
+    if (![1, 2, 3, 4].includes(zoneNumber)) {
+      return res.status(400).json({ error: 'zoneNumber must be 1, 2, 3 or 4' });
+    }
+    if (Boolean(req.body?.active)) {
+      forcedZoneActive.set(zoneNumber, true);
+    } else {
+      forcedZoneActive.delete(zoneNumber);
+    }
+    res.json({ zoneNumber, active: forcedZoneActive.get(zoneNumber) === true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.delete('/zone/:zoneNumber/override', async (req: Request, res: Response) => {
+  try {
+    const zoneNumber = Number(req.params.zoneNumber);
+    forcedZoneActive.delete(zoneNumber);
+    res.json({ zoneNumber, active: false });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // ==========================================
 // 2. ZONES MANAGEMENT
 // ==========================================
@@ -318,6 +576,9 @@ router.put('/zones/:id', async (req: Request, res: Response) => {
         ...(color !== undefined && { color }),
       }
     });
+
+    // A saved disconnect always wins over a live override.
+    if (updated.isConnected === false) forcedZoneActive.delete(updated.zoneNumber);
 
     // Record decision if disconnected
     if (isConnected !== undefined) {
@@ -800,6 +1061,9 @@ router.put('/distribution/mode', async (req: Request, res: Response) => {
     if (!['AUTOMATIC', 'MANUAL', 'ECO'].includes(mode)) {
       return res.status(400).json({ error: 'Invalid mode' });
     }
+
+    // Mode changes re-arm the automatic dispatcher from a clean override state.
+    forcedZoneActive.clear();
 
     await prisma.systemSettings.update({
       where: { id: 'default' },

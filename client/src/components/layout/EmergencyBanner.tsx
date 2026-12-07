@@ -7,7 +7,6 @@ import { formatHoursMinutes } from '../../services/survivalService';
 export type EmergencyReason = 'blackout' | 'low-autonomy' | null;
 
 interface EmergencyBannerProps {
-  sidebarCollapsed: boolean;
   reason: EmergencyReason;
   zone1Hours: number | null;
   onDismiss: () => void;
@@ -15,7 +14,6 @@ interface EmergencyBannerProps {
 
 /** Slim global alert shown only for island mode or a <4 h Zone 1 reserve. */
 export const EmergencyBanner: React.FC<EmergencyBannerProps> = ({
-  sidebarCollapsed,
   reason,
   zone1Hours,
   onDismiss,
@@ -35,9 +33,7 @@ export const EmergencyBanner: React.FC<EmergencyBannerProps> = ({
   return (
     <div
       role="alert"
-      className={`fixed top-16 z-20 right-0 border-b border-rose-400/40 bg-rose-600/95 text-white shadow-lg shadow-rose-950/20 backdrop-blur-sm transition-all duration-300 ${
-        sidebarCollapsed ? 'left-20' : 'left-64'
-      }`}
+      className="relative z-10 border-b border-rose-400/40 bg-rose-600/95 text-white shadow-lg shadow-rose-950/20 backdrop-blur-sm"
     >
       <div className="flex min-h-10 items-center gap-2.5 px-4 py-1.5 sm:px-6">
         <Icon className="w-4 h-4 flex-shrink-0 text-rose-100" />

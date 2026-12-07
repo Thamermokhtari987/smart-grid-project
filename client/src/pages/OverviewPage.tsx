@@ -33,7 +33,6 @@ import { formatCountdown, formatHoursMinutes } from '../services/survivalService
 import { StatCard } from '../components/ui/StatCard';
 import { SurvivalHorizonWidget } from '../components/ui/SurvivalHorizonWidget';
 import { EnergyFlowDiagram } from '../components/energy-flow/EnergyFlowDiagram';
-import { Zone } from '../types';
 
 const TOOLTIP_STYLE = {
   backgroundColor: '#0F172A',
@@ -52,7 +51,9 @@ export const OverviewPage: React.FC = () => {
   const {
     kpis,
     refreshSystem,
-    zones: contextZones,
+    zones,
+    zonePowerState,
+    powerBalance,
     batteries,
     forecast,
     survival,
@@ -93,19 +94,8 @@ export const OverviewPage: React.FC = () => {
     setTimeout(() => setIsRefreshing(false), 500);
   };
 
-  // Island mode only changes the UI/API view of zones; seeded operator data stays intact.
-  // Shedding is staged: Zone 4 first, Zone 3 second. A temporary boost may
-  // restore Zone 3 for one hour.
-  const zones: Zone[] = contextZones.map((zone) => {
-    const shed = shedZones.includes(zone.zoneNumber) && zoneBoost?.zoneNumber !== zone.zoneNumber;
-    if (!shed) {
-      return zoneBoost?.zoneNumber === zone.zoneNumber
-        ? { ...zone, currentConsumption: Number((zone.currentConsumption * 1.25).toFixed(2)) }
-        : zone;
-    }
-    return { ...zone, currentConsumption: 0, isConnected: false, reductionPercent: 100 };
-  });
-
+  // `zones` comes from SystemContext and already reflects the reconciled live
+  // EMS dispatch: shed zones carry 0 kW, powered zones carry their live draw.
   const zonePieData = zones.map((z) => ({
     name: localizedEntityName(z.name, t),
     value: z.currentConsumption,
@@ -326,6 +316,8 @@ export const OverviewPage: React.FC = () => {
           isBlackout={isBlackout}
           shedZones={shedZones}
           boostedZone={zoneBoost?.active ? zoneBoost.zoneNumber : null}
+          zoneStates={zonePowerState}
+          batteryDischargeKw={powerBalance?.batteryDischargeKw ?? 0}
         />
       </section>
 

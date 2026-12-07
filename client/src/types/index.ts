@@ -14,6 +14,33 @@ export interface SystemKPIs {
   gridExportKw: number;
 }
 
+export type ZoneShedReason = 'AUTOMATIC' | 'BLACKOUT' | 'MANUAL' | null;
+
+/** Live EMS state shared by the API, SystemContext, Overview and Zones pages. */
+export interface ZonePowerState {
+  zoneNumber: number;
+  savedConnected: boolean;
+  active: boolean;
+  shed: boolean;
+  shedReason: ZoneShedReason;
+  nominalKw: number;
+  requestedKw: number;
+  activeKw: number;
+  boosted: boolean;
+}
+
+export interface PowerBalanceState {
+  solarKw: number;
+  batteryDischargeKw: number;
+  gridImportKw: number;
+  gridExportKw: number;
+  gridImportCapKw: number | null;
+  availableSupplyKw: number;
+  activeLoadKw: number;
+  requestedLoadKw: number;
+  balanced: boolean;
+}
+
 export interface Zone {
   id: string;
   zoneNumber: number;
@@ -29,6 +56,15 @@ export interface Zone {
   reductionPercent: number;
   color: string;
   appliances?: Appliance[];
+  /** Live EMS view; saved records from the API are never mutated. */
+  nominalConsumptionKw?: number;
+  savedConnected?: boolean;
+  shedReason?: ZoneShedReason;
+}
+
+export interface LivePowerState {
+  zones: ZonePowerState[];
+  balance: PowerBalanceState;
 }
 
 export interface Appliance {

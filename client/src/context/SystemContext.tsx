@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
   SystemKPIs,
   SystemSettings,
@@ -10,6 +10,8 @@ import {
   WeatherStatus,
   ZoneBoost,
   ZoneNumber,
+  ZonePowerState,
+  PowerBalanceState,
 } from '../types';
 import { api } from '../services/api';
 import { fetchSolarForecast } from '../services/meteoService';
@@ -38,6 +40,8 @@ interface SystemContextType {
   blackoutStartedAt: string | null;
   blackoutStage: 0 | 1 | 2;
   shedZones: number[];
+  zonePowerState: ZonePowerState[];
+  powerBalance: PowerBalanceState | null;
   zoneBoost: ZoneBoost | null;
   refreshSystem: () => Promise<void>;
   refreshWeather: () => Promise<void>;
@@ -45,6 +49,7 @@ interface SystemContextType {
   toggleBlackout: () => Promise<void>;
   enableZoneBoost: (zoneNumber: ZoneNumber) => Promise<void>;
   cancelZoneBoost: () => Promise<void>;
+  overrideZoneActive: (zoneNumber: ZoneNumber, active: boolean) => Promise<void>;
   markAlertRead: (id: string) => Promise<void>;
 }
 
@@ -76,7 +81,9 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [zones, setZones] = useState<Zone[]>([]);
+  const [rawZones, setRawZones] = useState<Zone[]>([]);
+  const [zonePowerState, setZonePowerState] = useState<ZonePowerState[]>([]);
+  const [powerBalance, setPowerBalance] = useState<PowerBalanceState | null>(null);
   const [batteries, setBatteries] = useState<Battery[]>([]);
   const [forecast, setForecast] = useState<SolarForecastHour[]>([]);
   const [survival, setSurvival] = useState<SurvivalEstimate | null>(null);
@@ -85,9 +92,53 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [isBlackout, setIsBlackout] = useState<boolean>(false);
   const [blackoutStartedAt, setBlackoutStartedAt] = useState<string | null>(null);
   const [blackoutStage, setBlackoutStage] = useState<0 | 1 | 2>(0);
-  const [shedZones, setShedZones] = useState<number[]>([]);
   const [zoneBoost, setZoneBoostState] = useState<ZoneBoost | null>(null);
   const weatherAlertSentRef = useRef<string | null>(null);
+
+  /** Live EMS states are the single source of truth for every consumer. */
+  const resolvedZoneStates = useMemo<ZonePowerState[]>(() => {
+    if (zonePowerState.length) return zonePowerState;
+    return rawZones.map((zone) => ({
+      zoneNumber: zone.zoneNumber,
+      savedConnected: zone.isConnected,
+      active: zone.isConnected,
+      shed: !zone.isConnected,
+      shedReason: zone.isConnected ? null : 'MANUAL',
+      nominalKw: zone.currentConsumption,
+      requestedKw: zone.currentConsumption,
+      activeKw: zone.isConnected ? zone.currentConsumption : 0,
+      boosted: false,
+    }));
+  }, [zonePowerState, rawZones]);
+
+  const zones = useMemo<Zone[]>(() => rawZones.map((zone) => {
+    const state = resolvedZoneStates.find((item) => item.zoneNumber === zone.zoneNumber);
+    if (!state) return zone;
+    return {
+      ...zone,
+      isConnected: state.active,
+      currentConsumption: state.activeKw,
+      nominalConsumptionKw: state.nominalKw,
+      savedConnected: state.savedConnected,
+      shedReason: state.shedReason,
+      reductionPercent: state.shed
+        ? 100
+        : state.requestedKw > state.activeKw
+          ? 0
+          : zone.reductionPercent,
+    };
+  }), [rawZones, resolvedZoneStates]);
+
+  const shedZones = useMemo(() => {
+    const fromLiveState = resolvedZoneStates
+      .filter((state) => state.shed)
+      .map((state) => state.zoneNumber);
+    // Local stage timer gives immediate island-mode feedback between 4 s polls.
+    const staged = isBlackout && blackoutStartedAt
+      ? getBlackoutShedZones(blackoutStage).filter((number) => zoneBoost?.zoneNumber !== number)
+      : [];
+    return Array.from(new Set([...fromLiveState, ...staged])).sort((a, b) => a - b);
+  }, [resolvedZoneStates, isBlackout, blackoutStartedAt, blackoutStage, zoneBoost]);
 
   const refreshSystem = useCallback(async () => {
     try {
@@ -100,13 +151,14 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setSettings(statusRes.settings);
       setMode(statusRes.mode);
       setWeather(statusRes.weather);
+      setZonePowerState(statusRes.powerState?.zones ?? []);
+      setPowerBalance(statusRes.powerState?.balance ?? null);
       setEffectiveMinSocReservePct(
         statusRes.blackout?.effectiveMinSocReservePct ?? statusRes.settings?.minBatteryReservePct ?? 30,
       );
       setIsBlackout(Boolean(statusRes.blackout?.active));
       setBlackoutStartedAt(statusRes.blackout?.startedAt ?? null);
       setBlackoutStage(statusRes.blackout?.stage ?? getBlackoutStage(statusRes.blackout?.startedAt ?? null));
-      setShedZones(statusRes.blackout?.shedZones ?? []);
       setZoneBoostState(statusRes.blackout?.zoneBoost ?? null);
       setRecentAlerts(alertsRes);
       setUnreadAlertsCount(alertsRes.filter((alert) => !alert.isRead).length);
@@ -129,7 +181,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     Promise.all([api.getZones(), api.getBatteries()])
       .then(([zoneRes, batteryRes]) => {
-        setZones(zoneRes);
+        setRawZones(zoneRes);
         setBatteries(batteryRes);
       })
       .catch((err) => console.warn('Zone/battery snapshot error:', err.message));
@@ -140,13 +192,10 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!isBlackout || !blackoutStartedAt) {
       setBlackoutStage(0);
-      setShedZones([]);
       return;
     }
     const updateStage = () => {
-      const stage = getBlackoutStage(blackoutStartedAt);
-      setBlackoutStage(stage);
-      setShedZones(getBlackoutShedZones(stage));
+      setBlackoutStage(getBlackoutStage(blackoutStartedAt));
     };
     updateStage();
     const timer = setInterval(updateStage, 1000);
@@ -274,6 +323,15 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [refreshSystem]);
 
+  const overrideZoneActive = useCallback(async (zoneNumber: ZoneNumber, active: boolean) => {
+    try {
+      await api.setZoneOverride(zoneNumber, active);
+      await refreshSystem();
+    } catch (err: any) {
+      console.error(err);
+    }
+  }, [refreshSystem]);
+
   const markAlertRead = async (id: string) => {
     try {
       await api.markAlertRead(id);
@@ -304,6 +362,8 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         blackoutStartedAt,
         blackoutStage,
         shedZones,
+        zonePowerState: resolvedZoneStates,
+        powerBalance,
         zoneBoost,
         refreshSystem,
         refreshWeather,
@@ -311,6 +371,7 @@ export const SystemProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         toggleBlackout,
         enableZoneBoost,
         cancelZoneBoost,
+        overrideZoneActive,
         markAlertRead,
       }}
     >
